@@ -34,4 +34,10 @@ jobs:
         with:
           context: .
           push: true
-          tags: ghcr.io/codingcalm/presentation:latest
+          # Two tags per build:
+          #  - :latest           -> moving pointer to the newest build
+          #  - :<commit sha>     -> immutable tag, one per commit, so you can
+          #                         always go back to the exact image for a commit
+          tags: |
+            ghcr.io/codingcalm/presentation:latest
+            ghcr.io/codingcalm/presentation:${{ github.sha }}
