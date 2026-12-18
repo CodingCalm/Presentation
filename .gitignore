@@ -1,0 +1,20 @@
+# Secrets
+.env
+
+# Analysis output
+runs/
+
+# App runtime log
+app.log
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+.python-version
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/
