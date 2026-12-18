@@ -1,10 +1,13 @@
 """Gradio front end for Stage 0.
 
 Upload an audio file -> Gemini analyses it -> the report shows up here.
-Shows a live log of each step, and gives up cleanly if Gemini times out.
+Shows a live log + a ticking timer while waiting, and gives up cleanly on timeout.
 Run with: python app.py
 """
 
+import os
+import time
+import threading
 from datetime import datetime
 
 import gradio as gr
@@ -25,39 +28,66 @@ def analyze_audio(audio_path):
     """A generator: yields (status, log, report) so the UI updates live."""
     log_lines = []
 
-    def log(msg):
+    def add(msg):
         line = f"[{datetime.now():%H:%M:%S}] {msg}"
         log_lines.append(line)
         print(line, flush=True)  # mirror to app.log too
+
+    def logtext():
         return "\n".join(log_lines)
 
     if not audio_path:
-        yield "Ingen fil vald.", log("Ingen fil vald."), None
+        add("Ingen fil vald.")
+        yield "Ingen fil vald.", logtext(), None
         return
 
-    yield "Arbetar ...", log(f"Tar emot ljudfil: {audio_path}"), None
+    add(f"Tar emot ljudfil: {os.path.basename(audio_path)}")
+    yield "Arbetar ...", logtext(), None
     try:
-        yield "Kopplar upp ...", log("Skapar klient mot Gemini ..."), None
+        add("Skapar klient mot Gemini ...")
+        yield "Kopplar upp ...", logtext(), None
         client = make_client()
 
-        yield "Laddar upp ...", log("Laddar upp ljudet till Gemini ..."), None
+        add("Laddar upp ljudet till Gemini ...")
+        yield "Laddar upp ...", logtext(), None
         uploaded = upload_audio(client, audio_path)
 
-        yield "Analyserar ...", log("Uppladdat. Ber modellen lyssna och analysera (kan ta en stund) ..."), None
-        report = analyze_uploaded(client, uploaded)
+        add("Uppladdat. Ber modellen lyssna och analysera ...")
 
-        job_id, report_dict = save_report(report)
-        yield (
-            f"Klar. Sparad i runs/{job_id}/report.json",
-            log(f"Klar! Betyg: {report_dict.get('score')}/10. Sparad i runs/{job_id}/report.json"),
-            report_dict,
-        )
+        # Run the (blocking) analysis in a background thread so we can show a
+        # ticking timer here while we wait for it to finish.
+        result = {}
+
+        def work():
+            try:
+                result["report"] = analyze_uploaded(client, uploaded)
+            except Exception as exc:  # carried back to the main thread below
+                result["error"] = exc
+
+        thread = threading.Thread(target=work, daemon=True)
+        thread.start()
+
+        started = time.time()
+        while thread.is_alive():
+            elapsed = int(time.time() - started)
+            yield f"⏳ Analyserar ... {elapsed}s", logtext(), None
+            time.sleep(1)
+        thread.join()
+
+        if "error" in result:
+            raise result["error"]
+
+        job_id, report_dict = save_report(result["report"])
+        add(f"✅ Klar! Betyg: {report_dict.get('score')}/10. Sparad i runs/{job_id}/report.json")
+        yield f"✅ Klar – betyg {report_dict.get('score')}/10", logtext(), report_dict
+
     except Exception as exc:
         if _looks_like_timeout(exc):
-            msg = "Tidsgräns nådd – modellen svarade inte i tid (troligen hög belastning). Försök igen om en stund."
+            msg = "⏱️ Tidsgräns nådd – modellen svarade inte i tid (troligen hög belastning). Försök igen om en stund."
         else:
-            msg = f"Fel: {exc}"
-        yield msg, log("FEL: " + msg), None
+            msg = f"❌ Fel: {exc}"
+        add(msg)
+        yield msg, logtext(), None
 
 
 with gr.Blocks(title="Presentationsanalys") as demo:

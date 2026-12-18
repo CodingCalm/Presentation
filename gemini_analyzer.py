@@ -15,8 +15,10 @@ from schema import Report
 
 PROMPT_PATH = Path(__file__).parent / "prompt.md"
 
-# The whiteboard calls for "Gemini 3.8 Flash". Override with GEMINI_MODEL if needed.
-DEFAULT_MODEL = "gemini-3.8-flash"
+# Whiteboard wanted "Gemini 3.8 Flash" but the full flash models were overloaded
+# (503/504). The lite models were free and fast, so using 3.5 Flash-Lite.
+# Override with GEMINI_MODEL in .env to try another.
+DEFAULT_MODEL = "gemini-3.5-flash-lite"
 
 # Give up after this many seconds instead of hanging forever. Override with
 # GEMINI_TIMEOUT_S in .env.
