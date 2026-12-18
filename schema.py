@@ -10,6 +10,10 @@ from pydantic import BaseModel, Field
 class FillerWord(BaseModel):
     word: str = Field(description="The filler word, e.g. 'ehm', 'liksom', 'typ'.")
     count: int = Field(description="How many times it was used.")
+    times: list[str] = Field(
+        description="Timestamps in MM:SS, one for each time the word was said. "
+        "The length should match count."
+    )
 
 
 class Moment(BaseModel):
