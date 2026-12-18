@@ -84,7 +84,10 @@ manual steps.
 
 **Goal:** run the container in a real Kubernetes cluster on your own machine.
 
-- Local cluster with **k3d** or **kind** (lightweight, free, throwaway).
+- Local cluster with **minikube**, started **multi-node** (`minikube start
+  --nodes 3`) for a taste of scheduling across nodes. (Already installed; podman
+  here, so a VM driver like `kvm2` rather than docker.) kubeadm — building a
+  cluster by hand — is parked as a separate later exercise, not Stage 3.
 - Write plain YAML manifests (keep it hand-written first — understand it before
   Helm):
   - `Deployment` — runs the container.

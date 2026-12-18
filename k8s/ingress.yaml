@@ -1,0 +1,19 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: presentation
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-body-size: "0"   # tillåt stora uppladdningar (ingen gräns)
+spec:
+  ingressClassName: nginx          # använd nginx-controllern (minikube ingress-addon)
+  rules:
+    - host: presentation.local     # värdnamnet vi skriver i webbläsaren
+      http:
+        paths:
+          - path: /
+            pathType: Prefix       # matcha allt under "/"
+            backend:
+              service:
+                name: presentation # skicka vidare till vår Service ...
+                port:
+                  number: 7860     # ... på dess port 7860

@@ -1,0 +1,28 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: presentation                 # Deploymentens namn
+spec:
+  replicas: 1                         # antal pod-kopior; börjar med 1, kan skalas senare
+  selector:
+    matchLabels:
+      app: presentation               # vilka pods den "äger" (matchar labeln nedan)
+  template:                           # ritningen för varje pod
+    metadata:
+      labels:
+        app: presentation             # label pod:en får (selectorn + Service letar efter denna)
+    spec:
+      containers:
+        - name: presentation
+          image: ghcr.io/codingcalm/presentation:latest   # imagen CI byggde
+          ports:
+            - containerPort: 7860     # porten Gradio lyssnar på inne i containern
+          envFrom:
+            - configMapRef:
+                name: presentation-config   # drar in GEMINI_MODEL + GEMINI_TIMEOUT_S
+          env:
+            - name: GEMINI_API_KEY          # hemligheten, hämtad ur Secret
+              valueFrom:
+                secretKeyRef:
+                  name: presentation-secrets
+                  key: GEMINI_API_KEY
