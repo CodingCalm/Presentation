@@ -52,7 +52,30 @@ just end up with working code.
   the browser via `presentation.local` mapped to `minikube ip` in `/etc/hosts`.
   Helper skills `/cluster-up` and `/cluster-down` print the run commands (owner
   still runs infra, per rule 8).
-- **Next: Stage 4 (split the app: .NET API + Python worker)** — not started. See
+- **Stage 4 (split the app: .NET API + Python worker)** — done. The single Gradio
+  app is now three services talking over a Redis queue.
+  - **`api/`** — ASP.NET Core minimal API (.NET 10), the front door: `POST /jobs`
+    stores the audio in Redis + pushes the job id onto the `jobs` list; `GET
+    /jobs/{id}` returns status + report. Own multi-stage `Dockerfile`.
+  - **`worker/`** — the Python code moved here. `worker.py` polls the queue with
+    `RPOP` (not blocking `BRPOP` — that times out against rootless podman), runs
+    the unchanged Gemini analysis, writes status + report back to Redis (and
+    `runs/<id>/report.json`). Own `Dockerfile`. Old Gradio `app.py` kept for now
+    (`/start` updated to `worker/`); still pulls in `gradio` — trimmed in Stage 5.
+  - **Redis** — the queue, stock `redis:7` image.
+  - `k8s/`: `redis.yaml` + `api.yaml` (Deployment+Service each), `worker.yaml`
+    (Deployment only — nothing calls in to it), `configmap.yaml` adds
+    `REDIS_URL=redis://redis:6379`, `ingress.yaml` now points at
+    `presentation-api:8080`. Services find each other by name via cluster DNS.
+    Old `deployment.yaml`/`service.yaml` removed.
+  - CI (`build.yml`) now builds **two** images (`presentation-api`,
+    `presentation-worker`) from `api/` and `worker/`; old root `Dockerfile` removed.
+    The two new ghcr packages must be set **Public** once, after the first push.
+  - Verified end-to-end in the cluster: upload via ingress → queue → worker →
+    Gemini → `done` report, three pods over the multi-node cluster. Locally (path A)
+    images are built with podman and `minikube image load`-ed (tar fallback since
+    podman); path B is the CI images from ghcr.
+- **Next: Stage 5 (Blazor front end)** — not started. See
   [docs/mvp-plan.md](docs/mvp-plan.md).
 
 Note: this machine has **podman**, not docker (same commands).

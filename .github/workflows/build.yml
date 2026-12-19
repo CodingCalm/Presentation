@@ -40,7 +40,7 @@ jobs:
           tags: |
             ghcr.io/codingcalm/presentation-api:latest
             ghcr.io/codingcalm/presentation-api:${{ github.sha }}
-ja
+
       # 4. Build the Python worker image from ./worker and push it.
       - name: Build and push the worker image
         uses: docker/build-push-action@v6
