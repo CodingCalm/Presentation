@@ -1,0 +1,32 @@
+# Python-workern: pollar Redis-kön och kör Gemini-analysen.
+# Ingen Service – workern tar inte emot några anrop, den bara hämtar jobb ur kön.
+# Detta är tjänsten att skala oberoende: 'kubectl scale deployment presentation-worker
+# --replicas=3' ger tre workers som delar på kön (RPOP är atomärt, så varje jobb
+# går till exakt en worker).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: presentation-worker
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: presentation-worker
+  template:
+    metadata:
+      labels:
+        app: presentation-worker
+    spec:
+      containers:
+        - name: worker
+          image: ghcr.io/codingcalm/presentation-worker:latest   # byggs av CI (steg C, del 2)
+          imagePullPolicy: IfNotPresent    # använd lokalt inladdad image om den finns (väg A)
+          envFrom:
+            - configMapRef:
+                name: presentation-config    # GEMINI_MODEL, GEMINI_TIMEOUT_S, REDIS_URL
+          env:
+            - name: GEMINI_API_KEY           # hemligheten, hämtad ur Secret (ej i git)
+              valueFrom:
+                secretKeyRef:
+                  name: presentation-secrets
+                  key: GEMINI_API_KEY

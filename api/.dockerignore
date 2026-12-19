@@ -1,0 +1,3 @@
+# Byggutdata ska inte med in i byggkontexten – imagen bygger sitt eget i steg 1.
+bin/
+obj/

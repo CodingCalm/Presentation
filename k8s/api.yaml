@@ -1,0 +1,39 @@
+# .NET-API:t: ytterdörren. En Deployment + en Service (Ingress pekar på Servicen).
+# Behöver bara veta var Redis finns – ingen Gemini-nyckel här (bara workern ringer Gemini).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: presentation-api
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: presentation-api
+  template:
+    metadata:
+      labels:
+        app: presentation-api
+    spec:
+      containers:
+        - name: api
+          image: ghcr.io/codingcalm/presentation-api:latest   # byggs av CI (steg C, del 2)
+          imagePullPolicy: IfNotPresent    # använd lokalt inladdad image om den finns (väg A)
+          ports:
+            - containerPort: 8080         # porten .NET lyssnar på inne i containern
+          env:
+            - name: REDIS_URL
+              valueFrom:
+                configMapKeyRef:           # hämtar REDIS_URL ur ConfigMap
+                  name: presentation-config
+                  key: REDIS_URL
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: presentation-api                 # Ingress pekar på detta namn
+spec:
+  selector:
+    app: presentation-api
+  ports:
+    - port: 8080
+      targetPort: 8080

@@ -1,0 +1,9 @@
+# Filer som INTE ska med in i worker-imagen.
+
+# Körningsresultat och loggar – hör inte hemma i imagen.
+runs/
+app.log
+
+# Python-cache.
+__pycache__/
+*.pyc

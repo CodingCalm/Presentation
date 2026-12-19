@@ -8,17 +8,17 @@ description: Start the Presentation Stage 0 Gradio app (app.py) in the backgroun
 Stage 0 is a Gradio web server in `app.py`, served at **http://127.0.0.1:7860**.
 It does not exit on its own — running it in the background is expected.
 
-Project dir: `/home/user/repos/Presentation`
+Project dir: `/home/user/repos/Presentation/worker` (the Python lives here since Stage 4).
 
 Do this with the Bash tool:
 
 ```bash
-cd /home/user/repos/Presentation && \
+cd /home/user/repos/Presentation/worker && \
 if pgrep -f "python.*app\.py" >/dev/null; then \
   echo "Already running — open http://127.0.0.1:7860"; \
 else \
   nohup python -u app.py > app.log 2>&1 & \
-  echo "Started (PID $!). Open http://127.0.0.1:7860 — log: app.log"; \
+  echo "Started (PID $!). Open http://127.0.0.1:7860 — log: worker/app.log"; \
 fi
 ```
 

@@ -1,24 +1,26 @@
-name: Build and publish image
+name: Build and publish images
 
 # WHEN: run on every push to the main branch.
 on:
   push:
     branches: [ main ]
 
-# WHAT: a single job that builds the Docker image and pushes it to ghcr.io.
+# WHAT: one job that builds BOTH images (the .NET API and the Python worker)
+# and pushes them to ghcr.io. Since Stage 4 the app is two services, so we build
+# two images from two folders instead of one image from the repo root.
 jobs:
   build:
     runs-on: ubuntu-latest        # a fresh Ubuntu VM with Docker preinstalled
     permissions:
       contents: read              # allow reading our own code
-      packages: write             # allow pushing the image to ghcr.io
+      packages: write             # allow pushing the images to ghcr.io
 
     steps:
-      # 1. Copy this repo (incl. the Dockerfile) onto the empty VM.
+      # 1. Copy this repo (incl. both Dockerfiles) onto the empty VM.
       - name: Check out the code
         uses: actions/checkout@v4
 
-      # 2. Authenticate to GitHub Container Registry before pushing.
+      # 2. Authenticate to GitHub Container Registry once; both pushes reuse it.
       #    GITHUB_TOKEN is created automatically for this run and then discarded.
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@v3
@@ -27,17 +29,24 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # 3. Build from our Dockerfile and push the result.
+      # 3. Build the .NET API image from ./api and push it.
       #    Registry owner names must be lowercase: CodingCalm -> codingcalm.
-      - name: Build and push the image
+      #    Two tags: :latest (moving pointer) + :<sha> (immutable, one per commit).
+      - name: Build and push the API image
         uses: docker/build-push-action@v6
         with:
-          context: .
+          context: ./api
           push: true
-          # Two tags per build:
-          #  - :latest           -> moving pointer to the newest build
-          #  - :<commit sha>     -> immutable tag, one per commit, so you can
-          #                         always go back to the exact image for a commit
           tags: |
-            ghcr.io/codingcalm/presentation:latest
-            ghcr.io/codingcalm/presentation:${{ github.sha }}
+            ghcr.io/codingcalm/presentation-api:latest
+            ghcr.io/codingcalm/presentation-api:${{ github.sha }}
+ja
+      # 4. Build the Python worker image from ./worker and push it.
+      - name: Build and push the worker image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./worker
+          push: true
+          tags: |
+            ghcr.io/codingcalm/presentation-worker:latest
+            ghcr.io/codingcalm/presentation-worker:${{ github.sha }}

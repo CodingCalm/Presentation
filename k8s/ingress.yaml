@@ -14,6 +14,6 @@ spec:
             pathType: Prefix       # matcha allt under "/"
             backend:
               service:
-                name: presentation # skicka vidare till vår Service ...
+                name: presentation-api # skicka vidare till .NET-API:ts Service ...
                 port:
-                  number: 7860     # ... på dess port 7860
+                  number: 8080         # ... på dess port 8080
