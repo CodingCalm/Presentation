@@ -6,3 +6,4 @@ data:
   GEMINI_MODEL: "gemini-3.8-flash"   # samma default som i koden; byt här om du vill
   GEMINI_TIMEOUT_S: "90"             # sekunder innan appen ger upp mot Gemini
   REDIS_URL: "redis://redis:6379"    # API + worker hittar Redis via Service-namnet 'redis'
+  API_BASE_URL: "http://api.presentation.local"  # UI:t läser denna vid start (runtime-konfig); byt per miljö

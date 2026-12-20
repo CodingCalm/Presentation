@@ -1,8 +1,14 @@
 import { useState } from 'react'
 
-// Var API:t finns. Sätts vid BYGGTID av Vite ur .env.development / .env.production
-// (VITE_*-variabler bakas in i bundlen). Fallback till localhost om den saknas.
-const API_BASE = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8080'
+// Var API:t finns. Läses i prioritetsordning:
+//  1) window.__APP_CONFIG__.apiBaseUrl — RUNTIME-konfig från config.js, som
+//     containern skriver vid start ur miljövariabeln API_BASE_URL (per miljö).
+//  2) import.meta.env.VITE_API_BASE_URL — Vite-fallback satt vid BYGGTID (npm run dev).
+//  3) localhost som sista utväg.
+const API_BASE =
+  window.__APP_CONFIG__?.apiBaseUrl ??
+  import.meta.env.VITE_API_BASE_URL ??
+  'http://localhost:8080'
 
 // --- Typer som matchar JSON:en från API:t (samma fält som worker/schema.py) ---
 type FillerWord = { word: string; count: number; times: string[] }

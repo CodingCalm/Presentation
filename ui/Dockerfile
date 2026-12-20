@@ -22,5 +22,10 @@ FROM nginx:1.27-alpine AS runtime
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 # De byggda filerna till nginx webbrot.
 COPY --from=build /src/dist /usr/share/nginx/html
+# Runtime-konfig: skriptet läggs i /docker-entrypoint.d/ där nginx-basbilden kör
+# alla *.sh INNAN servern startar. Det skriver config.js ur API_BASE_URL, så att
+# samma image kan peka på olika API:er i olika miljöer utan ombyggnad.
+COPY 40-config.sh /docker-entrypoint.d/40-config.sh
+RUN chmod +x /docker-entrypoint.d/40-config.sh
 EXPOSE 80
 # nginx startar själv via basbildens entrypoint – ingen egen CMD behövs.

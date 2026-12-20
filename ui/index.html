@@ -8,6 +8,11 @@
   <body>
     <!-- React monterar hela appen i den här diven (se src/main.tsx). -->
     <div id="root"></div>
+    <!-- Runtime-konfig, laddas FÖRE React. Sätter window.__APP_CONFIG__.apiBaseUrl.
+         Lokalt kommer filen från public/config.js; i containern skrivs den av
+         /docker-entrypoint.d/40-config.sh vid start. En vanlig (icke-module)
+         script körs före den deferrade module-scripten nedan. -->
+    <script src="/config.js"></script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

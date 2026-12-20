@@ -20,7 +20,7 @@ spec:
       containers:
         - name: worker
           image: ghcr.io/codingcalm/presentation-worker:latest   # byggs av CI (steg C, del 2)
-          imagePullPolicy: IfNotPresent    # använd lokalt inladdad image om den finns (väg A)
+          imagePullPolicy: Always          # hämta alltid senaste :latest från ghcr (väg B)
           envFrom:
             - configMapRef:
                 name: presentation-config    # GEMINI_MODEL, GEMINI_TIMEOUT_S, REDIS_URL

@@ -75,7 +75,7 @@ just end up with working code.
     Gemini → `done` report, three pods over the multi-node cluster. Locally (path A)
     images are built with podman and `minikube image load`-ed (tar fallback since
     podman); path B is the CI images from ghcr.
-- **Stage 5 (React front end)** — in progress. New `ui/` service: a hand-written
+- **Stage 5 (React front end)** — done. New `ui/` service: a hand-written
   **React + TypeScript** SPA (Vite), served by **nginx**. One page (`src/App.tsx`):
   upload audio → `POST /jobs` → poll `GET /jobs/{id}` → render the report.
   (Chose React over Blazor Server so the UI stays stateless and scales freely with
@@ -92,8 +92,14 @@ just end up with working code.
   Public once after first push). Gradio retired: `worker/app.py` deleted, `gradio`
   dropped from `worker/requirements.txt`; `/start` + `/stop` run the Vite dev
   server. Builds clean locally (`npm run build` in `ui/`, `dotnet build api/`).
-  **Pending:** build images + apply in the cluster and demo the full flow
-  end-to-end. Parked ideas: [docs/phase-2-ideas.md](docs/phase-2-ideas.md). See
-  [docs/mvp-plan.md](docs/mvp-plan.md).
+  Deployed and verified end-to-end in the cluster via **path B (ghcr)**: pushed
+  `main` → CI built & published all three images → `kubectl apply -f k8s/` on the
+  3-node cluster, every pod pulled from ghcr and reached Running → upload through
+  the React UI returned a `done` report. For the ghcr path the three Deployments
+  (`api.yaml`, `worker.yaml`, `ui.yaml`) were switched from
+  `imagePullPolicy: IfNotPresent` to **`Always`**, so each node pulls CI's current
+  `:latest` instead of a stale side-loaded copy; all three ghcr packages
+  (`presentation-api`, `-worker`, `-ui`) confirmed **Public**. Parked ideas:
+  [docs/phase-2-ideas.md](docs/phase-2-ideas.md). See [docs/mvp-plan.md](docs/mvp-plan.md).
 
 Note: this machine has **podman**, not docker (same commands).

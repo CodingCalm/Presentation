@@ -19,9 +19,15 @@ spec:
       containers:
         - name: ui
           image: ghcr.io/codingcalm/presentation-ui:latest   # byggs av CI
-          imagePullPolicy: IfNotPresent    # använd lokalt inladdad image om den finns (väg A)
+          imagePullPolicy: Always          # hämta alltid senaste :latest från ghcr (väg B)
           ports:
             - containerPort: 80           # nginx lyssnar på 80
+          env:
+            - name: API_BASE_URL          # läses vid start av 40-config.sh -> config.js
+              valueFrom:
+                configMapKeyRef:           # värdet kommer från ConfigMap:en (byt per miljö)
+                  name: presentation-config
+                  key: API_BASE_URL
 ---
 apiVersion: v1
 kind: Service

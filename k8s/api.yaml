@@ -17,7 +17,7 @@ spec:
       containers:
         - name: api
           image: ghcr.io/codingcalm/presentation-api:latest   # byggs av CI (steg C, del 2)
-          imagePullPolicy: IfNotPresent    # använd lokalt inladdad image om den finns (väg A)
+          imagePullPolicy: Always          # hämta alltid senaste :latest från ghcr (väg B)
           ports:
             - containerPort: 8080         # porten .NET lyssnar på inne i containern
           env:
