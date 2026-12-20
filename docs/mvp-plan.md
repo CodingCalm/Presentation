@@ -28,7 +28,7 @@ The stages below interleave them on purpose.
 
 > The Python code (`pipeline.py`, `gemini_analyzer.py`, `schema.py`, `prompt.md`)
 > now lives in `worker/` — it moved there in Stage 4. The old Gradio `app.py` is
-> retired in Stage 5 (replaced by the Blazor UI).
+> retired in Stage 5 (replaced by the React UI).
 
 **Goal:** a working analyzer on your machine. Nothing else.
 
@@ -153,7 +153,19 @@ independently (`kubectl scale`).
 
 ---
 
-## Stage 5 — React front end ⏳ Next
+## Stage 5 — React front end ✅ Done
+
+> Hand-written **React + TypeScript** SPA (Vite) in `ui/`, served by **nginx**.
+> `ingress.yaml` now has two hosts (`presentation.local` → UI,
+> `api.presentation.local` → API) and the API got **CORS**. CI builds a third
+> image, `ghcr.io/codingcalm/presentation-ui`; Gradio retired. Verified
+> end-to-end in the cluster (upload → report) on ghcr images.
+> **Follow-up, also done — runtime-config (dev/prod):** one UI image now serves
+> any environment. `config.js` is generated at container start from the
+> `API_BASE_URL` env var (set via the `presentation-config` ConfigMap), so the
+> API address is chosen at runtime instead of baked in at build time
+> (`VITE_API_BASE_URL` is now just the local-dev fallback). See `CLAUDE.md` for
+> the full detail.
 
 **Goal:** replace Gradio with a real UI.
 

@@ -1,0 +1,444 @@
+# Kunskapsbas — Presentationsanalys
+
+Det här dokumentet samlar **allt vi byggt och lärt oss hittills**, organiserat så
+att du ska kunna förstå *hur* appen fungerar och *varför* den ser ut som den gör.
+Det bygger vidare på den stegvisa planen i [`mvp-plan.md`](mvp-plan.md) — planen
+säger vad vi skulle göra och varför i tur och ordning; det här dokumentet
+beskriver hur det faktiskt hänger ihop nu när stegen är klara.
+
+> Projektet har två spår samtidigt: **produktspåret** (appen växer från ett
+> Python-skript till ett system av tjänster) och **lärandespåret** (DevOps och
+> Kubernetes, ett lager i taget). Nästan allt nedan rör båda.
+
+---
+
+## Innehåll
+
+1. [Vad appen gör](#1-vad-appen-gör)
+2. [Arkitektur i fågelperspektiv](#2-arkitektur-i-fågelperspektiv)
+3. [Hur ett anrop vandrar genom klustret](#3-hur-ett-anrop-vandrar-genom-klustret) ← kärnan
+4. [Tjänsterna var för sig](#4-tjänsterna-var-för-sig)
+5. [Redis: kön och datamodellen](#5-redis-kön-och-datamodellen)
+6. [Kubernetes-byggstenarna vi använder](#6-kubernetes-byggstenarna-vi-använder)
+7. [Nätverk, hosts och CORS](#7-nätverk-hosts-och-cors)
+8. [Runtime-konfig (dev/prod)](#8-runtime-konfig-devprod)
+9. [DevOps-kedjan: från kod till körande pod](#9-devops-kedjan-från-kod-till-körande-pod)
+10. [Hemligheter och konfiguration](#10-hemligheter-och-konfiguration)
+11. [Vad varje stage lärde oss](#11-vad-varje-stage-lärde-oss)
+12. [Begrepp och kommandon (fusklapp)](#12-begrepp-och-kommandon-fusklapp)
+13. [Kända begränsningar och nästa steg](#13-kända-begränsningar-och-nästa-steg)
+
+---
+
+## 1. Vad appen gör
+
+Du laddar upp en ljudinspelning av en presentation. Appen skickar ljudet till
+**Google Gemini (3.8 Flash)**, som lyssnar, transkriberar (behåller "ehm") och
+bedömer. Du får tillbaka en strukturerad rapport: sammanfattning, struktur,
+styrkor, förbättringar, tempo, ton, utfyllnadsord (med tidsstämplar), noterbara
+ögonblick och ett betyg 1–10.
+
+Rapporten har **alltid samma fält**, för att en Pydantic-modell
+(`worker/schema.py`) tvingar Gemini att svara i ett fast JSON-format.
+
+---
+
+## 2. Arkitektur i fågelperspektiv
+
+Appen är **fyra tjänster** som pratar med varandra. Ingen tjänst gör allt — var
+och en har ett jobb. Det var hela poängen med Stage 4: dela upp så att delarna
+kan skalas och bytas oberoende.
+
+```
+                    webbläsaren (din dator)
+                         |          |
+         (1) hämta sidan |          | (2) ladda upp + polla status
+                         v          v
+                 ┌───────────────────────────┐
+                 │   ingress-nginx (klustret) │   ← en "ytterdörr", två hosts
+                 └───────────────────────────┘
+                   |                        |
+   presentation.local                 api.presentation.local
+                   v                        v
+            ┌────────────┐           ┌────────────┐
+            │  UI (nginx)│           │ API (.NET) │
+            │  React-SPA │           │  POST /jobs│
+            └────────────┘           └─────┬──────┘
+                                           │ lägg jobb i kö / läs status
+                                           v
+                                     ┌───────────┐
+                                     │   Redis   │  ← kö + lagring (i minnet)
+                                     └─────┬─────┘
+                                           │ hämta jobb (RPOP)
+                                           v
+                                   ┌─────────────┐
+                                   │ Worker (Py) │ ──► Google Gemini (internet)
+                                   │  analysera  │ ◄──  rapport (JSON)
+                                   └─────────────┘
+```
+
+- **UI** — statiska filer (React byggt till HTML/JS), serverade av nginx.
+- **API** — tar emot uppladdningen, skapar ett jobb, svarar snabbt.
+- **Redis** — kön mellan API och worker, och mellanlager för status/rapport.
+- **Worker** — det tunga: pratar med Gemini och skriver resultatet.
+
+Nyckelidé: **API:t är snabbt och gör inget tungt.** Det lägger bara jobbet i kön
+och svarar direkt. Den långsamma Gemini-analysen sker i workern, frikopplat. Så
+kan du ha många workers som delar på kön utan att UI/API blir långsammare.
+
+---
+
+## 3. Hur ett anrop vandrar genom klustret
+
+Det här är den viktigaste delen att förstå. Vi följer en hel uppladdning, steg
+för steg. Lägg märke till att det är **två separata trafikvägar** från
+webbläsaren: en för att hämta själva sidan, en för att prata med API:t.
+
+### Del A — att hämta sidan
+
+1. Du skriver `http://presentation.local` i webbläsaren.
+2. `/etc/hosts` på din dator översätter `presentation.local` → klustrets IP
+   (`minikube ip`). Det är alltså din egen dator, inte en DNS-server på nätet,
+   som pekar namnet mot minikube.
+3. Anropet når **ingress-nginx-controllern** i klustret (den lyssnar på noden).
+   Den tittar på `Host:`-huvudet, ser `presentation.local`, och slår upp sin
+   regel: den hosten → `Service presentation-ui` på port 80.
+4. **Servicen** (av typen ClusterIP) är ett stabilt namn/IP framför UI-poddarna
+   och skickar anropet vidare till en **UI-pod** (nginx).
+5. nginx serverar `index.html`, JS-bundlen och `config.js`. Klart — nu kör
+   React i din webbläsare.
+
+### Del B — att analysera (den intressanta vägen)
+
+6. React läser `window.__APP_CONFIG__.apiBaseUrl` (satt av `config.js`) och får
+   `http://api.presentation.local`. **Browsern anropar API:t direkt** — anropet
+   går *inte* via UI-podden.
+7. Du väljer en fil och klickar *Analysera*. Browsern skickar
+   `POST http://api.presentation.local/jobs` med filen som `multipart/form-data`.
+8. Eftersom det är en *annan* host än sidan (`api.` vs ingen prefix) är det ett
+   **cross-origin-anrop**. Browsern skickar först en **CORS-preflight**
+   (`OPTIONS`); API:t svarar med rätt CORS-huvuden (annars blockerar browsern
+   svaret). Se [avsnitt 7](#7-nätverk-hosts-och-cors).
+9. `/etc/hosts` översätter `api.presentation.local` → samma minikube-IP →
+   ingress-nginx igen. Nu matchar regeln den andra hosten →
+   `Service presentation-api:8080` → en **API-pod** (.NET).
+10. **API:t (`POST /jobs`)** gör tre saker i Redis och svarar sedan direkt:
+    - sparar ljud-bytes under nyckeln `job:<id>:audio`,
+    - skapar en hash `job:<id>` med `status=queued` och `filename`,
+    - gör `LPUSH jobs <id>` (lägger jobb-id:t i kö-listan).
+    - returnerar `{ "id": "<id>", "status": "queued" }`.
+    API:t hittar Redis via `REDIS_URL=redis://redis:6379`. Namnet `redis` slås
+    upp av klustrets interna DNS (CoreDNS) till `Service redis` → redis-podden.
+11. Browsern börjar **polla**: `GET api.presentation.local/jobs/<id>` varannan
+    sekund. API:t gör `HGETALL job:<id>` och returnerar status (och rapporten
+    när den finns).
+12. **Samtidigt**, helt oberoende, snurrar **worker-podden** i en loop:
+    - `RPOP jobs` → får ett `<id>` (annars `None`, sov en sekund, försök igen),
+    - sätter `status=working`,
+    - hämtar ljudet (`GET job:<id>:audio`), skriver det till en temporär fil,
+    - anropar **Gemini** över internet (med `GEMINI_API_KEY` + `GEMINI_MODEL`),
+    - får tillbaka rapporten, gör `HSET job:<id> status=done report=<JSON>`,
+    - raderar `job:<id>:audio` (behövs inte mer) och sparar även en kopia på
+      disk: `runs/<id>/report.json`.
+13. Nästa poll från browsern ser `status=done` + `report`. React slutar polla
+    och ritar upp rapporten. **Klart.**
+
+### Varför just så här?
+
+- **Kö i stället för direktanrop:** om API:t väntade på Gemini (upp till 90 s)
+  skulle varje uppladdning blockera en förbindelse. Med kön svarar API:t på
+  millisekunder och workern jobbar i bakgrunden.
+- **Workern har ingen Service:** inget anropar *in* till den — den *hämtar* bara
+  jobb ur kön. Därför behövs inget stabilt namn/IP framför den.
+- **`RPOP` är atomärt:** kör du flera workers tar varje jobb hamna hos exakt en
+  av dem. Det är så du skalar: `kubectl scale deployment presentation-worker
+  --replicas=3`.
+
+---
+
+## 4. Tjänsterna var för sig
+
+### UI — `ui/` (React + TypeScript, Vite, nginx)
+- En enda sida (`src/App.tsx`): välj fil → `POST /jobs` → polla `GET /jobs/{id}`
+  → rita rapport.
+- Byggs av Vite till statiska filer. I imagen serverar **nginx** dem; en
+  SPA-fallback (`try_files … /index.html`) gör att okända sökvägar ändå ger
+  appen i stället för 404.
+- **Statslös** med flit: inga användarsessioner i minnet → kan skalas till hur
+  många repliker som helst. (Det var skälet att välja React framför Blazor
+  Server, som hade krävt sticky sessions.)
+
+### API — `api/` (ASP.NET Core minimal API, .NET 10)
+- "Ytterdörren." Två endpoints: `POST /jobs` (ta emot + köa) och
+  `GET /jobs/{id}` (status/rapport).
+- En delad Redis-anslutning (StackExchange.Redis). Ingen Gemini-nyckel här —
+  bara workern pratar med Gemini.
+- Har **CORS** påslaget eftersom browsern anropar den från en annan host.
+
+### Redis (`redis:7`, standardimage)
+- Kön (`jobs`-listan) **och** mellanlager för jobbens status/rapport.
+- Ligger **i minnet** (ingen disk/PVC ännu) — se [avsnitt 13](#13-kända-begränsningar-och-nästa-steg).
+
+### Worker — `worker/` (Python)
+- Pollar kön med `RPOP` (inte blockerande `BRPOP` — det timeout:ar mot rootless
+  podman), kör den oförändrade Gemini-analysen, skriver resultatet tillbaka.
+- Innehåller den gamla Stage 0-koden: `pipeline.py`, `gemini_analyzer.py`,
+  `schema.py` (Pydantic-modellen), `prompt.md` (coaching-prompten på svenska).
+
+---
+
+## 5. Redis: kön och datamodellen
+
+Tre sorters nycklar används (sett direkt i koden):
+
+| Nyckel | Typ | Vad | Livslängd |
+|---|---|---|---|
+| `jobs` | **list** | kön. API:t `LPUSH`, workern `RPOP` → FIFO | id:t tas bort när workern plockar det |
+| `job:<id>` | **hash** | `status` (`queued`→`working`→`done`/`error`), `filename`, `report` (JSON), ev. `error` | **ingen utgångstid** — ligger kvar |
+| `job:<id>:audio` | **string** | råa ljud-bytes | raderas av workern när jobbet är klart |
+
+**Viktigt om livslängd:** appen sätter ingen TTL, så `job:<id>`-hasharna ligger
+kvar "för alltid" — men eftersom Redis saknar disk betyder det i praktiken
+*tills redis-podden byts ut* (omschemaläggs, `rollout restart`, `minikube
+delete`). Då försvinner allt. Hasharna växer dessutom på hög med tiden; ett
+vanligt grepp senare är att sätta `EXPIRE job:<id> 86400` (självdö efter 24 h).
+
+Titta själv (infra, kör i egen terminal):
+```bash
+kubectl exec -it deploy/redis -- redis-cli
+#   KEYS *            alla nycklar
+#   LRANGE jobs 0 -1  vad som ligger i kön
+#   HGETALL job:<id>  status + rapport för ett jobb
+#   TTL job:<id>      -1 = ingen utgångstid
+```
+
+---
+
+## 6. Kubernetes-byggstenarna vi använder
+
+Alla manifest ligger handskrivna i `k8s/` (vi valde att förstå rå YAML innan
+Helm). Objekten och *varför* de finns:
+
+- **Deployment** — beskriver *önskat läge* för en tjänst: vilken image, hur många
+  repliker. Kubernetes ser till att verkligheten matchar (startar om kraschade
+  poddar osv). Vi har en per tjänst: `redis`, `presentation-api`,
+  `presentation-worker`, `presentation-ui`.
+- **Service** — ett stabilt namn + IP framför en uppsättning poddar, med
+  lastbalansering. Poddar är flyktiga (IP ändras); Servicen är det fasta. Typen
+  **ClusterIP** = nåbar bara *inne* i klustret. (`redis`, `presentation-api`,
+  `presentation-ui` har en var; workern har ingen — inget anropar in till den.)
+- **Ingress** — regler för hur trafik *utifrån* når Services, baserat på host.
+  Vår `ingress.yaml` har två hosts. Själva jobbet görs av **ingress-nginx-
+  controllern** (minikubes `ingress`-addon), som förvandlar reglerna till riktig
+  nginx-konfiguration.
+- **ConfigMap** — icke-hemlig konfiguration som nyckel/värde
+  (`presentation-config`: `GEMINI_MODEL`, `GEMINI_TIMEOUT_S`, `REDIS_URL`,
+  `API_BASE_URL`).
+- **Secret** — hemlig konfiguration (`presentation-secrets`: `GEMINI_API_KEY`).
+  Skapas *out-of-band* från `.env`, hamnar aldrig i git.
+- **Cluster-DNS (CoreDNS)** — det som gör att tjänster hittar varandra på
+  *namn* (`redis`, `presentation-api`) i stället för hårdkodade IP:n. Det är
+  därför `REDIS_URL=redis://redis:6379` fungerar.
+
+Klustret är en **minikube** med **tre noder** (kvm2-drivrutin), så vi ser hur
+poddar schemaläggs över flera noder.
+
+**Deklarativt, inte imperativt:** `kubectl apply -f k8s/` *skickar* önskat läge
+till klustret. Att ändra en YAML-fil på disk gör ingenting förrän du applar.
+- Ändrar du en **Deployment** → nya poddar rullas ut automatiskt vid `apply`.
+- Ändrar du bara en **ConfigMap/Secret** som läses som env → de redan körande
+  poddarna uppdateras *inte* av sig själva (env fryses vid start). Då krävs
+  `kubectl rollout restart deployment/<namn>`.
+
+---
+
+## 7. Nätverk, hosts och CORS
+
+- **Två hosts, en ingress:** `presentation.local` → UI, `api.presentation.local`
+  → API. Båda pekas mot `minikube ip` i din `/etc/hosts`. Ingress-controllern
+  skiljer dem åt på `Host:`-huvudet.
+- **Varför egen host åt API:t?** Vi valde att låta browsern prata **direkt** med
+  API:t (i stället för att proxa via UI:t). Det håller UI och API fristående.
+  Priset är CORS.
+- **CORS** (Cross-Origin Resource Sharing) — en säkerhetsmekanism i browsern:
+  en sida på origin A får inte läsa svar från origin B om inte B uttryckligen
+  tillåter det. Eftersom sidan ligger på `presentation.local` och API:t på
+  `api.presentation.local` är det olika origins. Därför slår API:t på CORS
+  (`AddCors`/`UseCors`, tillåtna origins via `CORS_ORIGINS`). Utan det skulle
+  browsern blockera pollningen.
+- **`proxy-body-size: "0"`** i ingressen = ingen storleksgräns på uppladdningar
+  (ljudfiler kan vara stora).
+
+---
+
+## 8. Runtime-konfig (dev/prod)
+
+**Problemet:** en React-SPA är statiska filer som körs i browsern. Vite bakar in
+`VITE_API_BASE_URL` vid *byggtid*, så API-adressen fastnar i JS-bundlen. Då kan
+samma image inte återanvändas i flera miljöer utan att byggas om.
+
+**Lösningen (runtime-konfig):** adressen läses i stället vid *start* av
+containern.
+- `ui/index.html` laddar `/config.js` **före** React. `config.js` sätter
+  `window.__APP_CONFIG__ = { apiBaseUrl: "…" }`.
+- `src/App.tsx` läser `window.__APP_CONFIG__?.apiBaseUrl` först, annars Vite-
+  variabeln (nu bara en dev-fallback).
+- I nginx-imagen ligger `ui/40-config.sh` i `/docker-entrypoint.d/` — nginx-
+  basbilden kör alla skript där **innan** servern startar. Skriptet skriver
+  `config.js` utifrån miljövariabeln `API_BASE_URL`.
+- `ui/public/config.js` är standardvärdet för lokal `npm run dev`.
+
+**Resultat:** *en* image, valfri miljö utan ombyggnad. `k8s/ui.yaml` injicerar
+`API_BASE_URL` från ConfigMap:en; byter du värdet + `rollout restart` pekar UI:t
+om. Bevisat i klustret genom att flippa till en staging-host och tillbaka.
+
+- **dev** = `npm run dev` lokalt → `public/config.js` (`localhost:8080`).
+- **prod** = nginx-imagen i klustret → `config.js` genererad vid start ur
+  `API_BASE_URL`.
+
+---
+
+## 9. DevOps-kedjan: från kod till körande pod
+
+Den mentala kedjan — varje pil måste triggas, inget sker av sig självt när du
+sparar en fil:
+
+```
+källkod  →(bygg)→  image  →(push)→  registry (ghcr)  →(pull)→  nod  →  pod
+```
+
+- **Bygg:** en image skapas av en `Dockerfile`. Varje tjänst har sin egen
+  (`api/`, `worker/`, `ui/`). UI och .NET använder **multi-stage**: ett tungt
+  bygg-steg, sedan en liten körbild.
+- **CI (GitHub Actions):** `.github/workflows/build.yml` kör vid push till
+  `main`, bygger **alla tre** imagerna och pushar dem till
+  `ghcr.io/codingcalm/presentation-{api,worker,ui}`, taggade både `:latest` och
+  commitens `:<sha>` (oföränderlig). De tre ghcr-paketen är satta **Public**.
+- **Registry (ghcr):** där imagerna bor så klustret kan hämta dem.
+- **Pull:** noden hämtar imagen. `imagePullPolicy: Always` = hämta `:latest` på
+  nytt vid varje podstart. (Men den kan bara hämta det som faktiskt är
+  publicerat — den upptäcker inte dina lokala filändringar.)
+
+**Två sätt att få en image in i klustret:**
+- **Väg A (lokalt):** `podman build` på din maskin → `podman save` till en tar →
+  `minikube image load`. (Tar-omvägen behövs för att minikube inte läser podmans
+  lager direkt.) Självständigt, kräver ingen push.
+- **Väg B (ghcr):** commita + pusha → CI bygger och publicerar → noden drar ner
+  den automatiskt vid `rollout restart` (tack vare `Always`).
+
+> Obs: minikube-VM:en har haft strul att nå vissa externa register
+> (`registry.k8s.io`-varning vid start), men `ghcr.io` gick bra. Går en pull
+> sönder (`ImagePullBackOff`) är väg A reservutgången.
+
+---
+
+## 10. Hemligheter och konfiguration
+
+- **Gemini-nyckeln** ligger i en Kubernetes-**Secret** (`presentation-secrets`),
+  skapad från `.env`:
+  ```bash
+  kubectl create secret generic presentation-secrets --from-env-file=.env
+  ```
+  Nyckeln hamnar **aldrig i git** (`.env` är `.gitignore`:ad). Den injiceras i
+  worker-podden som miljövariabeln `GEMINI_API_KEY`.
+- **Icke-hemlig konfig** ligger i en **ConfigMap** (`presentation-config`) och
+  injiceras som env i berörda poddar.
+- **Bra att veta:** en Kubernetes-"Secret" är bara base64 i vila + skyddad av
+  behörigheter (RBAC). Inne i podden syns `GEMINI_API_KEY` som vanlig klartext i
+  `env`. Verklig hemlighetshantering (Sealed Secrets / External Secrets) är en
+  kandidat till en senare stage.
+- **Varför `rollout restart` ibland behövs:** env-variabler (från ConfigMap/
+  Secret) läses bara när podden startar. Ändrar du bara värdet måste podden
+  startas om för att plocka upp det.
+
+---
+
+## 11. Vad varje stage lärde oss
+
+Speglar [`mvp-plan.md`](mvp-plan.md). Alla stegen nedan är **klara**.
+
+- **Stage 0 — Python-MVP:** projektstruktur, venv, env-variabler för API-nyckeln,
+  `.gitignore`. Pydantic för ett fast rapportformat. Ingen DevOps ännu.
+- **Stage 1 — Containerisera:** `Dockerfile`, images vs containrar, lager,
+  build-cache, portar, varför hemligheter inte ska bakas in i imagen.
+- **Stage 2 — CI:** GitHub Actions, bygg/publicera automatiskt vid push,
+  image-taggar (`:latest` + `:<sha>`), registry-auth mot ghcr.
+- **Stage 3 — Kubernetes lokalt:** minikube (flera noder), Deployment, Service,
+  Ingress, ConfigMap, Secret, `kubectl apply`, läsa loggar.
+- **Stage 4 — Dela upp appen:** .NET-API + Python-worker + Redis-kö.
+  Fler-tjänst-arkitektur, tjänst-till-tjänst via cluster-DNS, två runtimes i ett
+  kluster, skala en tjänst oberoende (`kubectl scale`).
+- **Stage 5 — React-frontend:** React + TypeScript, anropa API från en SPA, CORS
+  och varför det finns, bygga/servera statiska filer med nginx, två hosts bakom
+  en ingress. **Uppföljning:** runtime-konfig så en image funkar i flera miljöer.
+
+---
+
+## 12. Begrepp och kommandon (fusklapp)
+
+Kommandon som rör **infra** (podman, kubectl, minikube) kör du själv i din egen
+terminal — det är så du lär dig.
+
+**Kluster / status:**
+```bash
+minikube start                     # starta/återuppta klustret
+kubectl get nodes                  # noderna (ska vara Ready)
+kubectl get pods                   # alla poddar och status
+kubectl get pods -w                # följ poddarna live
+kubectl describe pod <namn>        # detaljer (bra vid ImagePullBackOff mm.)
+kubectl logs -f deploy/presentation-worker   # följ workerns loggar
+```
+
+**Deploya / uppdatera:**
+```bash
+kubectl apply -f k8s/              # skicka önskat läge (hela mappen)
+kubectl rollout restart deployment/presentation-ui   # tvinga nya poddar
+kubectl scale deployment presentation-worker --replicas=3   # fler workers
+```
+
+**Titta inuti:**
+```bash
+kubectl exec -it deploy/redis -- redis-cli         # Redis-prompt
+kubectl exec deploy/presentation-ui -- cat /usr/share/nginx/html/config.js
+kubectl get configmap presentation-config -o yaml  # se konfig-värdena
+```
+
+**Bygga image lokalt (väg A):**
+```bash
+podman build -t ghcr.io/codingcalm/presentation-ui:latest ./ui
+podman save ghcr.io/codingcalm/presentation-ui:latest -o /tmp/ui.tar
+minikube image load /tmp/ui.tar
+```
+
+**Ordlista:** *pod* = minsta körenhet (en/flera containrar). *image* = färdig,
+oföränderlig paketering av en tjänst. *registry* = lager för images (ghcr).
+*ingress* = regler för inkommande trafik på host-nivå. *ClusterIP* = Service
+nåbar bara inne i klustret. *FIFO* = först in, först ut (kön). *SPA* = single
+page application. *CORS* = browserns regel för korsande origins.
+
+---
+
+## 13. Kända begränsningar och nästa steg
+
+**Begränsningar just nu (medvetna, för enkelhetens skull):**
+- **Redis ligger i minnet** (ingen PVC). Byts redis-podden ut försvinner kön och
+  alla rapporter.
+- **Job-hasharna städas aldrig** (ingen TTL) → växer med tiden.
+- **Hemligheten syns i klartext** inne i podden (vanlig k8s-Secret).
+- **UI-imagen byggs per push** men konfigureras per miljö (det löste
+  runtime-konfigen).
+
+**Kandidater till Stage 6 (en sak i taget, när du vill):**
+- **Beständig Redis (PVC)** — så kö/rapporter överlever en pod-omstart.
+- **Hemligheter på riktigt** — Sealed Secrets eller External Secrets.
+- **Helm** — paketera YAML:en till ett återanvändbart chart.
+- **Observability** — health/readiness-probes, sedan loggar/metrics.
+- **GitOps** — Argo CD / Flux: klustret synkar sig självt från repot.
+
+Parkerade produktidéer (inte MVP) finns i [`phase-2-ideas.md`](phase-2-ideas.md).
+
+---
+
+*Det här dokumentet beskriver läget när Stage 5 (inkl. runtime-konfig) är klart.
+Håll det uppdaterat när nya stage blir klara — samma princip som för
+`CLAUDE.md` och `mvp-plan.md`.*

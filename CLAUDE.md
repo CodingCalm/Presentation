@@ -99,7 +99,21 @@ just end up with working code.
   (`api.yaml`, `worker.yaml`, `ui.yaml`) were switched from
   `imagePullPolicy: IfNotPresent` to **`Always`**, so each node pulls CI's current
   `:latest` instead of a stale side-loaded copy; all three ghcr packages
-  (`presentation-api`, `-worker`, `-ui`) confirmed **Public**. Parked ideas:
+  (`presentation-api`, `-worker`, `-ui`) confirmed **Public**.
+
+  **Runtime-config follow-up (dev/prod), done.** The UI no longer bakes the API
+  URL into the bundle at build time (that froze one image to one environment).
+  Now `ui/index.html` loads `/config.js`, which sets `window.__APP_CONFIG__`;
+  `App.tsx` reads that first and falls back to Vite's `VITE_API_BASE_URL` (now
+  just the local-dev default). In the nginx image, `ui/40-config.sh` (dropped in
+  `/docker-entrypoint.d/`, so the base image runs it before nginx starts) writes
+  `config.js` from `$API_BASE_URL` at container start; `ui/public/config.js` is
+  the `npm run dev` default. So **one image serves any environment without a
+  rebuild**: `k8s/ui.yaml` injects `API_BASE_URL` from the `presentation-config`
+  ConfigMap, and changing that value + `kubectl rollout restart deployment/presentation-ui`
+  repoints the UI (verified in-cluster by flipping to a staging host and back).
+  Note: a plain ConfigMap/Secret-as-env change needs a `rollout restart` to take
+  effect; a Deployment spec change rolls out on `apply` by itself. Parked ideas:
   [docs/phase-2-ideas.md](docs/phase-2-ideas.md). See [docs/mvp-plan.md](docs/mvp-plan.md).
 
 Note: this machine has **podman**, not docker (same commands).

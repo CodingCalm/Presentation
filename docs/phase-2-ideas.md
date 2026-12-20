@@ -29,6 +29,42 @@ does to scaling, state and CORS.
 
 ---
 
+## Grow the .NET API into a real application tier (EF Core + data)
+
+Right now the .NET API is a thin front door (store bytes in Redis, push a job id,
+read status). This is where .NET really earns its place later — **EF Core** (the
+ORM) and **ASP.NET Core Identity** are among its strongest sides, so the Stage 4
+choice to put .NET in the foundation pays off here.
+
+The idea, which fits the current architecture without tearing anything down:
+
+- **Add a real database** (e.g. **PostgreSQL**) as a new service, talked to via
+  **EF Core**: models as C# classes, **migrations**, LINQ queries. The worker is
+  untouched.
+- **Clean split of responsibilities** — and this is the nice part:
+  - **Redis** stays the *transient* queue (jobs in flight).
+  - **The database** holds the *durable* data (users, job history, finished
+    reports).
+- **This may remove the need for "persistent Redis"** (the Stage 6 PVC idea): put
+  whatever must survive a restart in the DB, and leave Redis as a simple
+  in-memory queue — usually cleaner than forcing Redis to be a store it isn't
+  meant to be.
+- **Keep it stateless.** Don't undo the React/stateless decision by adding
+  *in-memory server sessions* — that reintroduces the sticky-session problem we
+  avoided. Use **token- or cookie-based auth** (see the Authentication section
+  below) so the API still scales to any number of replicas.
+
+**A sensible order when the time comes:**
+1. DB + EF Core — just persist finished reports durably.
+2. Users + login (Identity + tokens) — see the next section.
+3. "My previous analyses" — job history per user.
+
+**What this teaches:** ORMs and EF Core migrations, a `StatefulSet` + persistent
+volume for the database, and the architectural habit of separating *transient*
+state (queue) from *durable* state (DB).
+
+---
+
 ## Authentication & security (a track of its own)
 
 Right now the app has **no users and no login** — anyone who reaches it can use it.

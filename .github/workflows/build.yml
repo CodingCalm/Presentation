@@ -1,13 +1,25 @@
 name: Build and publish images
 
-# WHEN: run on every push to the main branch.
+# WHEN: run on pushes to main that touch a service folder (api/, worker/, ui/)
+# or this workflow itself. A push that only changes docs/ (or anything else)
+# won't start the workflow at all — that's the 'paths' filter below.
+#
+# NOTE: 'paths' is only a COARSE gate (run the workflow, yes/no). It can't build
+# per image. The per-image 'if' checks further down (via dorny/paths-filter)
+# decide WHICH images actually build within a run. The two work together.
 on:
   push:
     branches: [ main ]
+    paths:
+      - 'api/**'
+      - 'worker/**'
+      - 'ui/**'
+      - '.github/workflows/build.yml'
 
-# WHAT: one job that builds BOTH images (the .NET API and the Python worker)
-# and pushes them to ghcr.io. Since Stage 4 the app is two services, so we build
-# two images from two folders instead of one image from the repo root.
+# WHAT: one job that builds the service images and pushes them to ghcr.io.
+# Each image is built from its own folder (api/, worker/, ui/). To avoid
+# rebuilding everything on every push, we first detect which folders changed and
+# then build ONLY those images — e.g. a docs-only push builds nothing.
 jobs:
   build:
     runs-on: ubuntu-latest        # a fresh Ubuntu VM with Docker preinstalled
@@ -20,7 +32,24 @@ jobs:
       - name: Check out the code
         uses: actions/checkout@v4
 
-      # 2. Authenticate to GitHub Container Registry once; both pushes reuse it.
+      # 2. Figure out which service folders changed in this push, so we can skip
+      #    building images whose source is untouched. dorny/paths-filter compares
+      #    this push against the previous commit and sets one true/false output
+      #    per filter below (api/worker/ui). A push that only touches docs/ (or
+      #    anything outside these folders) sets all three to false.
+      - name: Detect which parts changed
+        uses: dorny/paths-filter@v3
+        id: changes
+        with:
+          filters: |
+            api:
+              - 'api/**'
+            worker:
+              - 'worker/**'
+            ui:
+              - 'ui/**'
+
+      # 3. Authenticate to GitHub Container Registry once; the pushes reuse it.
       #    GITHUB_TOKEN is created automatically for this run and then discarded.
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@v3
@@ -29,10 +58,11 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # 3. Build the .NET API image from ./api and push it.
+      # 4. Build the .NET API image from ./api and push it — only if api/ changed.
       #    Registry owner names must be lowercase: CodingCalm -> codingcalm.
       #    Two tags: :latest (moving pointer) + :<sha> (immutable, one per commit).
       - name: Build and push the API image
+        if: steps.changes.outputs.api == 'true'
         uses: docker/build-push-action@v6
         with:
           context: ./api
@@ -41,8 +71,9 @@ jobs:
             ghcr.io/codingcalm/presentation-api:latest
             ghcr.io/codingcalm/presentation-api:${{ github.sha }}
 
-      # 4. Build the Python worker image from ./worker and push it.
+      # 5. Build the Python worker image from ./worker — only if worker/ changed.
       - name: Build and push the worker image
+        if: steps.changes.outputs.worker == 'true'
         uses: docker/build-push-action@v6
         with:
           context: ./worker
@@ -51,10 +82,11 @@ jobs:
             ghcr.io/codingcalm/presentation-worker:latest
             ghcr.io/codingcalm/presentation-worker:${{ github.sha }}
 
-      # 5. Build the React UI image from ./ui and push it (Stage 5).
-      #    NOTE: the new ghcr package 'presentation-ui' must be set Public once,
-      #    after the first push, just like the api/worker packages were.
+      # 6. Build the React UI image from ./ui and push it — only if ui/ changed.
+      #    NOTE: the ghcr package 'presentation-ui' was set Public once after its
+      #    first push, just like the api/worker packages.
       - name: Build and push the UI image
+        if: steps.changes.outputs.ui == 'true'
         uses: docker/build-push-action@v6
         with:
           context: ./ui
