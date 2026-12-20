@@ -50,3 +50,15 @@ jobs:
           tags: |
             ghcr.io/codingcalm/presentation-worker:latest
             ghcr.io/codingcalm/presentation-worker:${{ github.sha }}
+
+      # 5. Build the Blazor UI image from ./ui and push it (Stage 5).
+      #    NOTE: the new ghcr package 'presentation-ui' must be set Public once,
+      #    after the first push, just like the api/worker packages were.
+      - name: Build and push the UI image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./ui
+          push: true
+          tags: |
+            ghcr.io/codingcalm/presentation-ui:latest
+            ghcr.io/codingcalm/presentation-ui:${{ github.sha }}

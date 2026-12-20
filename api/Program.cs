@@ -3,7 +3,24 @@ using StackExchange.Redis;
 
 // A "minimal API": no controllers, just the app and two endpoints below.
 var builder = WebApplication.CreateBuilder(args);
+
+// --- CORS -------------------------------------------------------------------
+// The React UI runs in the browser on a DIFFERENT origin (presentation.local)
+// than this API (api.presentation.local), so the browser blocks the calls
+// unless we explicitly allow that origin. Origins are read from CORS_ORIGINS
+// (comma-separated); the default covers the cluster UI host and the local Vite
+// dev server (http://localhost:7860).
+var corsOrigins = (Environment.GetEnvironmentVariable("CORS_ORIGINS")
+        ?? "http://presentation.local,http://localhost:7860")
+    .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+builder.Services.AddCors(options =>
+    options.AddDefaultPolicy(policy =>
+        policy.WithOrigins(corsOrigins).AllowAnyHeader().AllowAnyMethod()));
+
 var app = builder.Build();
+
+// Turn CORS on in the pipeline (before the endpoints below).
+app.UseCors();
 
 // --- Redis connection -------------------------------------------------------
 // One shared connection for the whole app (that is how StackExchange.Redis is

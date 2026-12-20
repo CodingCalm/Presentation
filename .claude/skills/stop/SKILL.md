@@ -1,24 +1,24 @@
 ---
 name: stop
-description: Stop the Presentation Stage 0 Gradio app (app.py). Use whenever the user types /stop or wants to stop, kill, or shut down the local app.
+description: Stop the locally-running Presentation React UI (ui/) dev server. Use whenever the user types /stop or wants to stop, kill, or shut down the local UI.
 ---
 
-# Stop the Presentation app
+# Stop the Presentation UI
 
-Stop the running Gradio server (`app.py`).
+Stop the locally-running Vite dev server (started with `/start`).
 
 Do this with the Bash tool:
 
 ```bash
-pkill -f "python.*app\.py" && echo "Stopped." || echo "Nothing was running."
+pkill -f "vite" && echo "Stopped." || echo "Nothing was running."
 ```
 
 Then tell the user whether it was stopped or nothing was running.
 
 Notes:
-- The match pattern is `python.*app\.py` (a regex), so it matches both
-  `python app.py` and `python -u app.py`. The plain `"python app.py"` pattern
-  misses the `-u` form.
-- An exit code like 143/144 from the backgrounded app afterwards is just the process
+- The match pattern is `vite`, which matches the running dev server.
+- An exit code like 143/144 from the backgrounded process afterwards is just it
   being terminated by this command — expected, not an error.
-- To check if it is running without stopping it, run: `pgrep -af "python.*app\.py"`.
+- To check if it is running without stopping it, run: `pgrep -af "vite"`.
+- This only stops the local UI. Services running in Kubernetes are managed with
+  `/cluster-down`, not here.

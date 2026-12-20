@@ -6,6 +6,7 @@ runs/
 
 # App runtime log
 app.log
+ui.log
 
 # Python
 __pycache__/
@@ -17,6 +18,10 @@ venv/
 # .NET build output
 api/bin/
 api/obj/
+
+# Node / Vite build output (ui/)
+node_modules/
+ui/dist/
 
 # OS / editor
 .DS_Store

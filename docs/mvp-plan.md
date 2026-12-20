@@ -24,7 +24,11 @@ The stages below interleave them on purpose.
 
 ---
 
-## Stage 0 — Python MVP, local only (no DevOps yet)
+## Stage 0 — Python MVP, local only (no DevOps yet) ✅ Done
+
+> The Python code (`pipeline.py`, `gemini_analyzer.py`, `schema.py`, `prompt.md`)
+> now lives in `worker/` — it moved there in Stage 4. The old Gradio `app.py` is
+> retired in Stage 5 (replaced by the Blazor UI).
 
 **Goal:** a working analyzer on your machine. Nothing else.
 
@@ -49,7 +53,11 @@ API key, `.gitignore`. No DevOps yet — resist it.
 
 ---
 
-## Stage 1 — Containerize it (first DevOps step)
+## Stage 1 — Containerize it (first DevOps step) ✅ Done
+
+> This machine has **podman**, not docker (same commands). Built with
+> `podman build -t presentation:stage1 .` and run with `podman run --rm -p
+> 7860:7860 --env-file .env presentation:stage1`.
 
 **Goal:** the same app, now running inside Docker. Nothing about the app changes.
 
@@ -65,7 +73,11 @@ secrets must not live in the image.
 
 ---
 
-## Stage 2 — Continuous Integration (CI)
+## Stage 2 — Continuous Integration (CI) ✅ Done
+
+> `.github/workflows/build.yml` runs on push to `main` and pushes to
+> `ghcr.io/codingcalm/presentation-*`, tagged `:latest` and the commit `:<sha>`.
+> (Since Stage 4 it builds two images — `-api` and `-worker`.)
 
 **Goal:** every push builds the image automatically.
 
@@ -80,7 +92,14 @@ manual steps.
 
 ---
 
-## Stage 3 — Kubernetes, locally
+## Stage 3 — Kubernetes, locally ✅ Done
+
+> Multi-node **minikube** (`minikube start --nodes 3`, kvm2 driver) with the
+> **ingress** addon. Hand-written manifests in `k8s/`. The Gemini key lives in a
+> Secret created out-of-band (`kubectl create secret generic
+> presentation-secrets --from-env-file=.env`), never in git. Reached via
+> `presentation.local` mapped to `minikube ip` in `/etc/hosts`. Helper skills
+> `/cluster-up` and `/cluster-down` print the commands (owner runs infra).
 
 **Goal:** run the container in a real Kubernetes cluster on your own machine.
 
@@ -105,7 +124,16 @@ basics, reading logs with `kubectl logs`.
 
 ---
 
-## Stage 4 — Split the app: .NET API + Python worker
+## Stage 4 — Split the app: .NET API + Python worker ✅ Done
+
+> **The queue we chose: Redis** (stock `redis:7` image). The API `POST /jobs`
+> stores the audio in Redis and pushes the job id onto a `jobs` list; the worker
+> polls with `RPOP` (not blocking `BRPOP` — that times out against rootless
+> podman) and writes status + report back to Redis. Code: `api/` (ASP.NET Core
+> minimal API, .NET 10) and `worker/` (the moved Python). Services find each
+> other by DNS name inside the cluster. `k8s/`: `redis.yaml`, `api.yaml`,
+> `worker.yaml`; `configmap.yaml` adds `REDIS_URL`; `ingress.yaml` points at
+> `presentation-api:8080`.
 
 **Goal:** turn the single app into services — the point where .NET enters.
 
@@ -125,19 +153,40 @@ independently (`kubectl scale`).
 
 ---
 
-## Stage 5 — Blazor front end
+## Stage 5 — React front end ⏳ Next
 
 **Goal:** replace Gradio with a real UI.
 
-- **Blazor** app: upload a presentation, see job status, view the report nicely.
-- Talks to the .NET API.
-- Its own `Dockerfile` + `Deployment` + `Service` + `Ingress`.
+- **React + TypeScript** app (Vite) in a new `ui/` folder, hand-written so every
+  file is understood. One page: pick an audio file, click Analysera, watch the
+  status, then show the report.
+- **Why React, not Blazor Server:** Blazor Server keeps each user's state in one
+  pod's memory, so scaling out needs sticky sessions — which fights the whole
+  point of the Redis queue (scale freely). A React SPA is **static files** and the
+  .NET API is **stateless**, so both scale to any number of replicas. The heavy
+  work is already in the worker.
+- The browser calls the API **directly**, so the API gets its **own host**
+  (`api.presentation.local`) and we turn on **CORS** in the API (a few lines,
+  `AddCors` + `UseCors`) — a core web concept worth learning rather than routing
+  around. React reads the API address from `VITE_API_BASE_URL` (baked in at build
+  time: `.env.development` → localhost, `.env.production` → `api.presentation.local`).
+- Served by **nginx** (static files) in its own image. Flow: `POST /jobs`, then
+  poll `GET /jobs/{id}` until `done` / `error`.
+- Its own `Dockerfile` (node build → nginx) + `nginx.conf` (SPA fallback) +
+  `.dockerignore`; a `k8s/ui.yaml` (Deployment + Service, nginx on port 80);
+  `ingress.yaml` now has **two hosts** — `presentation.local` → UI,
+  `api.presentation.local` → API (add both to `/etc/hosts`). CI builds a third
+  image, `ghcr.io/codingcalm/presentation-ui` (set Public once after first push).
+- **Retire Gradio:** delete `worker/app.py` and drop `gradio` from
+  `worker/requirements.txt` (only `app.py` used it). The `/start` and `/stop`
+  skills now run the Vite dev server instead of the old Gradio app.
 
-**Done when:** the whole flow — upload → analyze → report — happens in the Blazor
+**Done when:** the whole flow — upload → analyze → report — happens in the React
 UI, all served from Kubernetes.
 
-**Learning:** Blazor basics, calling an API from the front end, serving a SPA/front
-end from k8s, routing multiple apps behind one ingress.
+**Learning:** React + TypeScript basics, calling an API from a browser SPA, CORS
+and why it exists, building and serving static files with nginx, serving a front
+end from k8s, routing two apps/hosts behind one ingress.
 
 ---
 

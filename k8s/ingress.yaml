@@ -7,6 +7,7 @@ metadata:
 spec:
   ingressClassName: nginx          # använd nginx-controllern (minikube ingress-addon)
   rules:
+    # --- React-UI:t -------------------------------------------------------
     - host: presentation.local     # värdnamnet vi skriver i webbläsaren
       http:
         paths:
@@ -14,6 +15,17 @@ spec:
             pathType: Prefix       # matcha allt under "/"
             backend:
               service:
-                name: presentation-api # skicka vidare till .NET-API:ts Service ...
+                name: presentation-ui   # statiska filerna (nginx)
                 port:
-                  number: 8080         # ... på dess port 8080
+                  number: 80
+    # --- .NET-API:t (egen host → därför CORS i API:t) ---------------------
+    - host: api.presentation.local # lägg till i /etc/hosts, samma minikube ip
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: presentation-api  # ytterdörren för jobben
+                port:
+                  number: 8080

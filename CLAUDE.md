@@ -75,7 +75,25 @@ just end up with working code.
     Gemini → `done` report, three pods over the multi-node cluster. Locally (path A)
     images are built with podman and `minikube image load`-ed (tar fallback since
     podman); path B is the CI images from ghcr.
-- **Next: Stage 5 (Blazor front end)** — not started. See
+- **Stage 5 (React front end)** — in progress. New `ui/` service: a hand-written
+  **React + TypeScript** SPA (Vite), served by **nginx**. One page (`src/App.tsx`):
+  upload audio → `POST /jobs` → poll `GET /jobs/{id}` → render the report.
+  (Chose React over Blazor Server so the UI stays stateless and scales freely with
+  the Redis queue; Blazor Server would need sticky sessions.) The browser calls the
+  API **directly**, so the API got its **own host** and **CORS**: `api/Program.cs`
+  adds `AddCors`/`UseCors` (origins from `CORS_ORIGINS`, default
+  `http://presentation.local` + `http://localhost:7860`). React reads
+  `VITE_API_BASE_URL` (baked at build: `.env.development` → localhost,
+  `.env.production` → `api.presentation.local`). Own `Dockerfile` (node build →
+  nginx) + `nginx.conf` (SPA fallback) + `.dockerignore`; `k8s/ui.yaml`
+  (Deployment+Service, nginx on :80); `ingress.yaml` now has **two hosts** —
+  `presentation.local` → UI, `api.presentation.local` → API (both need `/etc/hosts`
+  entries). CI builds a third image, `ghcr.io/codingcalm/presentation-ui` (set
+  Public once after first push). Gradio retired: `worker/app.py` deleted, `gradio`
+  dropped from `worker/requirements.txt`; `/start` + `/stop` run the Vite dev
+  server. Builds clean locally (`npm run build` in `ui/`, `dotnet build api/`).
+  **Pending:** build images + apply in the cluster and demo the full flow
+  end-to-end. Parked ideas: [docs/phase-2-ideas.md](docs/phase-2-ideas.md). See
   [docs/mvp-plan.md](docs/mvp-plan.md).
 
 Note: this machine has **podman**, not docker (same commands).

@@ -1,0 +1,35 @@
+# React-UI:t (steg 5): statiska filer serverade av nginx. En Deployment + Service.
+# Statslöst → kan skalas till fler repliker fritt (ingen sticky session behövs).
+# Känner INTE till API:t här – webbläsaren anropar api.presentation.local direkt
+# (adressen bakades in i bundlen vid bygget via .env.production).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: presentation-ui
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: presentation-ui
+  template:
+    metadata:
+      labels:
+        app: presentation-ui
+    spec:
+      containers:
+        - name: ui
+          image: ghcr.io/codingcalm/presentation-ui:latest   # byggs av CI
+          imagePullPolicy: IfNotPresent    # använd lokalt inladdad image om den finns (väg A)
+          ports:
+            - containerPort: 80           # nginx lyssnar på 80
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: presentation-ui                  # Ingress pekar på detta namn
+spec:
+  selector:
+    app: presentation-ui
+  ports:
+    - port: 80
+      targetPort: 80

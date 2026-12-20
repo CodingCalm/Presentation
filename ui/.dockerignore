@@ -1,0 +1,3 @@
+# Installeras/byggs om inuti containern i steg 1 – ska inte med in i kontexten.
+node_modules
+dist
