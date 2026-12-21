@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Prometheus;
 using StackExchange.Redis;
 
 // A "minimal API": no controllers, just the app and two endpoints below.
@@ -21,6 +22,10 @@ var app = builder.Build();
 
 // Turn CORS on in the pipeline (before the endpoints below).
 app.UseCors();
+
+// Mät varje HTTP-anrop (antal, varaktighet, statuskod per endpoint). Måste ligga
+// före endpoints för att hinna se dem. Prometheus skrapar siffrorna via /metrics.
+app.UseHttpMetrics();
 
 // --- Redis connection -------------------------------------------------------
 // One shared connection for the whole app (that is how StackExchange.Redis is
@@ -106,5 +111,8 @@ app.MapGet("/readyz", async () =>
 });
 
 app.MapGet("/", () => "Presentation API — POST /jobs (fält 'file'), GET /jobs/{id}");
+
+// Exponera alla uppmätta siffror på /metrics i Prometheus textformat.
+app.MapMetrics();
 
 app.Run();

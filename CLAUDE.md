@@ -117,6 +117,17 @@ just end up with working code.
   [docs/phase-2-ideas.md](docs/phase-2-ideas.md). See [docs/mvp-plan.md](docs/mvp-plan.md).
 
 - **Stage 6 (DevOps polish)** — in progress, one item at a time.
+  - **Observability → step 1, health/readiness probes — done.** First step of the
+    observability track (the goal is Prometheus + Grafana). The API exposes
+    `/healthz` (liveness) and `/readyz` (readiness, PINGs Redis), wired into both
+    `k8s/api.yaml` and `chart/templates/api.yaml` (`livenessProbe`/`readinessProbe`).
+    Verified live: scaling `redis` to 0 took the API to `READY 0/1` while it stayed
+    `Running` (readiness pauses traffic, no restart), and the **worker** fell into
+    `CrashLoopBackOff` (it has no HTTP server and assumes Redis is always up —
+    unguarded `r.ping()`/`r.rpop()` in `worker/worker.py`). Note: `/readyz` times
+    out rather than returning 503 when Redis is gone (StackExchange.Redis hangs on
+    reconnect). Next steps + parked follow-ups in [docs/mvp-plan.md](docs/mvp-plan.md)
+    (Stage 6 → Observability). UI and worker have no probes yet.
   - **Helm — done.** The hand-written `k8s/` manifests are now also packaged as a
     Helm chart in `chart/` (one release installs the whole app). Kept deliberately
     simple ("enkelt först"): same per-service split as `k8s/`, Swedish comments

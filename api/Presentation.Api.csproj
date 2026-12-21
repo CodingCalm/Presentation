@@ -9,6 +9,8 @@
   <ItemGroup>
     <!-- The one dependency: a Redis client, so the API can queue jobs. -->
     <PackageReference Include="StackExchange.Redis" Version="2.8.16" />
+    <!-- Prometheus metrics: auto-collects HTTP request stats and serves /metrics. -->
+    <PackageReference Include="prometheus-net.AspNetCore" Version="8.2.1" />
   </ItemGroup>
 
 </Project>

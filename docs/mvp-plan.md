@@ -215,8 +215,28 @@ Add these only when the earlier stages are solid. Pick one at a time:
   for the full detail.
 - **Secrets management** — stop committing even encrypted secrets; use sealed
   secrets or an external store.
-- **Observability** — health/readiness probes, then logs/metrics (e.g. Prometheus
-  + Grafana).
+- **Observability** — build this up in small steps, one at a time:
+  1. **Health & readiness probes ✅ Done** — the API exposes `/healthz`
+     (liveness → restart if the process stops answering) and `/readyz`
+     (readiness → PING Redis; drop out of Service endpoints while Redis is
+     unreachable, *without* a restart), wired into `k8s/api.yaml` and
+     `chart/templates/api.yaml`. Tested live by scaling Redis to 0: the API went
+     `READY 0/1` but stayed `Running` (no restart), and traffic paused. Learned:
+     `replicas=0` (pod gone, empty endpoints, 503) ≠ readiness (pod up but out of
+     endpoints) ≠ liveness (restart); `/readyz` currently *times out* rather than
+     returning 503 because StackExchange.Redis hangs on reconnect; and the
+     **worker crashes into `CrashLoopBackOff`** when Redis disappears (it assumes
+     Redis is always there — `r.ping()` at startup and `r.rpop()` in the loop are
+     unguarded). Open follow-ups parked below.
+  2. **Metrics endpoints** — expose `/metrics` in Prometheus format from the
+     services (API via `prometheus-net`, worker via `prometheus_client`): request
+     counts/latency, queue depth, jobs processed/failed.
+  3. **Prometheus** — deploy into the cluster and scrape those endpoints.
+  4. **Grafana** — dashboards on top of Prometheus (the actual goal).
+
+  Parked follow-ups from step 1: make `/readyz` fail fast (short Redis command
+  timeout → real 503 instead of a probe timeout); decide the worker's story
+  ("let it crash" + k8s restart, vs. catch Redis errors and retry).
 - **GitOps** — Argo CD or Flux: the cluster syncs itself from this repo.
 - **Managed cluster** — move from local k3d to a cheap managed cluster to see the
   real thing.
