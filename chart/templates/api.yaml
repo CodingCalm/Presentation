@@ -27,6 +27,19 @@ spec:
                 configMapKeyRef:           # hämtar REDIS_URL ur ConfigMap
                   name: presentation-config
                   key: REDIS_URL
+          # Health probes: k8s frågar själv om podden mår bra.
+          livenessProbe:                   # lever processen? annars -> starta om
+            httpGet:
+              path: /healthz
+              port: 8080
+            initialDelaySeconds: 5         # vänta 5s efter start innan första frågan
+            periodSeconds: 10              # fråga sedan var 10:e sekund
+          readinessProbe:                  # når vi Redis? annars -> pausa trafiken hit
+            httpGet:
+              path: /readyz
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 10
 ---
 apiVersion: v1
 kind: Service

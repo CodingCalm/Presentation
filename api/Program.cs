@@ -82,6 +82,29 @@ app.MapGet("/jobs/{id}", async (string id) =>
     });
 });
 
+// --- Health probes ----------------------------------------------------------
+// Två små endpoints som Kubernetes anropar själv för att avgöra om podden mår bra.
+//   /healthz (liveness)  : lever processen? Svarar alltid 200 om vi kan svara alls.
+//                          Slutar den svara -> k8s STARTAR OM containern.
+//   /readyz  (readiness) : kan vi faktiskt jobba, dvs. nå Redis? 200 om en PING
+//                          lyckas, annars 503. Vid 503 slutar k8s skicka trafik hit
+//                          (men startar INTE om oss) tills Redis svarar igen.
+app.MapGet("/healthz", () => Results.Ok("alive"));
+
+app.MapGet("/readyz", async () =>
+{
+    try
+    {
+        await db.PingAsync();          // en riktig tur-och-retur mot Redis
+        return Results.Ok("ready");
+    }
+    catch (Exception ex)
+    {
+        return Results.Json(new { status = "not ready", error = ex.Message },
+            statusCode: StatusCodes.Status503ServiceUnavailable);
+    }
+});
+
 app.MapGet("/", () => "Presentation API — POST /jobs (fält 'file'), GET /jobs/{id}");
 
 app.Run();
