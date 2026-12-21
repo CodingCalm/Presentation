@@ -1,0 +1,37 @@
+# Redis: kön mellan API:t och workern. En Deployment (kör containern) + en Service
+# (gör den nåbar inne i klustret via namnet 'redis').
+# OBS: ingen lagring (PVC) – kön ligger i minnet. Startar Redis-poden om, töms kön.
+#
+# Lärdom: ALLT behöver inte templatas. Redis-imagen är en officiell, fast image som vi
+# inte byter per miljö — så vi låter den stå hårdkodad. Ett chart templatar bara det som
+# faktiskt varierar; resten hålls enkelt.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: redis
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: redis
+  template:
+    metadata:
+      labels:
+        app: redis
+    spec:
+      containers:
+        - name: redis
+          image: redis:7                 # officiella Redis-imagen (hämtas från Docker Hub)
+          ports:
+            - containerPort: 6379
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis                            # <-- detta namn blir värdnamnet 'redis' i klustret
+spec:
+  selector:
+    app: redis                           # skickar trafik till Redis-poden
+  ports:
+    - port: 6379
+      targetPort: 6379

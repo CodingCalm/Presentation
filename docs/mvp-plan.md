@@ -206,7 +206,13 @@ end from k8s, routing two apps/hosts behind one ingress.
 
 Add these only when the earlier stages are solid. Pick one at a time:
 
-- **Helm** — package the YAML into a reusable chart instead of raw manifests.
+- **Helm ✅ Done** — the `k8s/` manifests are now also packaged as a reusable
+  chart in `chart/` (one `helm install` deploys the whole app). Kept simple:
+  only the values that vary (images, tag, pullPolicy, replicas, config, hosts)
+  live in `values.yaml`; resource names stay fixed so cross-service DNS works;
+  the Gemini key stays out of the chart (out-of-band Secret). The hand-written
+  `k8s/` manifests are kept as a reference to compare against. See `CLAUDE.md`
+  for the full detail.
 - **Secrets management** — stop committing even encrypted secrets; use sealed
   secrets or an external store.
 - **Observability** — health/readiness probes, then logs/metrics (e.g. Prometheus

@@ -1,0 +1,31 @@
+# Python-workern: pollar Redis-kön och kör Gemini-analysen.
+# Ingen Service – workern tar inte emot några anrop, den bara hämtar jobb ur kön.
+# Detta är tjänsten att skala oberoende. Med Helm: 'helm upgrade ... --set replicas.worker=3'
+# (eller ändra replicas.worker i values.yaml) ger tre workers som delar på kön.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: presentation-worker
+spec:
+  replicas: {{ .Values.replicas.worker }}   # antal kommer nu från values.yaml
+  selector:
+    matchLabels:
+      app: presentation-worker
+  template:
+    metadata:
+      labels:
+        app: presentation-worker
+    spec:
+      containers:
+        - name: worker
+          image: {{ .Values.images.worker }}:{{ .Values.imageTag }}
+          imagePullPolicy: {{ .Values.pullPolicy }}
+          envFrom:
+            - configMapRef:
+                name: presentation-config    # GEMINI_MODEL, GEMINI_TIMEOUT_S, REDIS_URL
+          env:
+            - name: GEMINI_API_KEY           # hemligheten, hämtad ur Secret (ej i git, ej i chartet)
+              valueFrom:
+                secretKeyRef:
+                  name: presentation-secrets
+                  key: GEMINI_API_KEY

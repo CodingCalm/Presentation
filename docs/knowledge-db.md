@@ -23,10 +23,11 @@ beskriver hur det faktiskt hänger ihop nu när stegen är klara.
 7. [Nätverk, hosts och CORS](#7-nätverk-hosts-och-cors)
 8. [Runtime-konfig (dev/prod)](#8-runtime-konfig-devprod)
 9. [DevOps-kedjan: från kod till körande pod](#9-devops-kedjan-från-kod-till-körande-pod)
-10. [Hemligheter och konfiguration](#10-hemligheter-och-konfiguration)
-11. [Vad varje stage lärde oss](#11-vad-varje-stage-lärde-oss)
-12. [Begrepp och kommandon (fusklapp)](#12-begrepp-och-kommandon-fusklapp)
-13. [Kända begränsningar och nästa steg](#13-kända-begränsningar-och-nästa-steg)
+10. [Helm: paketera manifesten (och varför)](#10-helm-paketera-manifesten-och-varför) ← Stage 6
+11. [Hemligheter och konfiguration](#11-hemligheter-och-konfiguration)
+12. [Vad varje stage lärde oss](#12-vad-varje-stage-lärde-oss)
+13. [Begrepp och kommandon (fusklapp)](#13-begrepp-och-kommandon-fusklapp)
+14. [Kända begränsningar och nästa steg](#14-kända-begränsningar-och-nästa-steg)
 
 ---
 
@@ -177,7 +178,7 @@ webbläsaren: en för att hämta själva sidan, en för att prata med API:t.
 
 ### Redis (`redis:7`, standardimage)
 - Kön (`jobs`-listan) **och** mellanlager för jobbens status/rapport.
-- Ligger **i minnet** (ingen disk/PVC ännu) — se [avsnitt 13](#13-kända-begränsningar-och-nästa-steg).
+- Ligger **i minnet** (ingen disk/PVC ännu) — se [avsnitt 14](#14-kända-begränsningar-och-nästa-steg).
 
 ### Worker — `worker/` (Python)
 - Pollar kön med `RPOP` (inte blockerande `BRPOP` — det timeout:ar mot rootless
@@ -332,7 +333,144 @@ källkod  →(bygg)→  image  →(push)→  registry (ghcr)  →(pull)→  nod 
 
 ---
 
-## 10. Hemligheter och konfiguration
+## 10. Helm: paketera manifesten (och varför)
+
+> **Din egen fråga, rakt på:** *"Det funkade ju lika bra med `kubectl apply` — vad
+> tjänade jag på Helm?"* Ärligt svar: för **ett** statiskt, lokalt kluster som
+> ditt *vinner du nästan ingenting i dag*. `apply` räcker. Helm är inte en ersättare
+> som gör samma sak bättre — det är ett **paketerings- och livscykel-lager
+> ovanpå** samma `apply`. Vinsten syns först när något av tre dyker upp:
+> **variation** (flera miljöer), **upprepning** (samma värden på många ställen) och
+> **livscykel** (installera/uppgradera/rulla tillbaka/avinstallera som *en enhet*).
+> Du förlorade alltså inget — du skaffade ett verktyg vars nytta växer med projektet.
+
+### Vad Helm faktiskt är
+
+Tre ord räcker för grunden:
+
+| Begrepp | Vad | I vårt fall |
+|---|---|---|
+| **Chart** | ett paket = mallar + standardvärden | mappen `chart/` |
+| **Values** | alla värden som kan variera, på *ett* ställe | `chart/values.yaml` |
+| **Release** | en *installerad* instans av chartet, med ett namn | `presentation` (`helm list`) |
+
+Mallarna i `chart/templates/` är dina gamla `k8s/`-filer, men med "hål":
+`image: {{ .Values.images.api }}:{{ .Values.imageTag }}`. Helm fyller i hålen från
+`values.yaml` och skickar resultatet till klustret.
+
+### Hur det fungerar mekaniskt (viktigt för att det ska klicka)
+
+```
+helm install  →  rendera mallar + values till färdig YAML  →  skicka till k8s-API:t
+                                                               (samma API som 'apply')
+                 +  spara en "release" i klustret (REVISION 1, 2, 3 …)
+```
+
+Poängen: **Helm pratar med exakt samma Kubernetes-API som `kubectl apply`.** Det
+skapar samma sorts Deployments/Services. Skillnaden är att Helm *dessutom* kommer
+ihåg att de här objekten hör ihop i en namngiven release, och sparar varje version
+(revision) i klustret. Det är den minnesbiten som ger alla fördelarna nedan.
+
+### De konkreta vinsterna — med *dina* exempel
+
+1. **En enhet, inte sex lösa filer.** `helm install presentation ./chart` skapar
+   allt; `helm uninstall presentation` tar bort *precis* det releasen skapade. Med
+   `apply` måste du minnas vilka filer du applat för att städa rätt (`kubectl delete
+   -f k8s/` — och missar du en fil ligger den kvar och spökar).
+
+2. **Byt miljö utan att röra manifesten.** Vill du köra en staging med en annan
+   API-host och tre workers? Med `apply` får du redigera YAML-filer (och råka
+   checka in miljöspecifika värden). Med Helm ändrar du *värden*, inte mallar:
+   ```bash
+   helm upgrade presentation ./chart \
+     --set replicas.worker=3 \
+     --set hosts.api=api.staging.local
+   ```
+   Eller en egen `values-staging.yaml` med bara det som skiljer: `helm upgrade ... -f
+   values-staging.yaml`. Samma mallar, olika värden.
+
+3. **Slut på copy-paste.** Image, tagg och `imagePullPolicy` stod hårdkodade på
+   tre ställen i `k8s/`. I chartet står de *en* gång i `values.yaml`. Byt tagg till
+   en exakt version (i stället för `:latest`) på ett ställe:
+   `helm upgrade presentation ./chart --set imageTag=<sha>`.
+
+4. **Ångra — på riktigt.** Det här är det `apply` inte har. Varje `install`/`upgrade`
+   blir en **revision**:
+   ```bash
+   helm history presentation            # se alla revisioner
+   helm rollback presentation 1         # tillbaka till revision 1 om en uppgradering strular
+   ```
+   Med rå YAML får du själv hitta och återapplicera den gamla versionen.
+
+5. **Versionerat & delbart paket.** `Chart.yaml` har en version (`0.1.0`). Chartet
+   kan paketeras (`helm package`) och installeras av namn från ett arkiv — så här
+   installerar folk t.ex. Redis, Prometheus osv. med *ett* kommando.
+
+### Vad vi la i värden (och vad vi medvetet lät vara)
+
+- **Lyft till `values.yaml`** (det som varierar): `imageTag`, de tre `images.*`,
+  `pullPolicy`, `replicas.{api,worker,ui}`, hela `config.*`-blocket (→ ConfigMap),
+  `hosts.{ui,api}` (→ Ingress).
+- **Lämnat hårdkodat** (med flit): **resursnamnen** (`redis`, `presentation-api`
+  …) — för klustrets DNS bygger på dem; templatade vi namnen skulle tjänsterna
+  sluta hitta varandra. Och **`redis:7`** — en extern image som aldrig varierar per
+  miljö. Lärdom: *ett chart templatar bara det som faktiskt ändras; resten hålls
+  enkelt.*
+
+### Fälla 1: `{{ }}` i kommentarer utvärderas ändå
+
+Go-mallmotorn kör över **hela filens text innan YAML läses**. Därför utvärderas
+`{{ }}` **även i en `#`-kommentar**. Vi skrev `{{ ... }}` i en förklarande kommentar
+och `helm lint` small direkt (`unexpected <.> in operand`). Regel: **skriv aldrig
+bokstavliga krullparenteser i en chart-kommentar.**
+
+### Fälla 2: `helm upgrade` utan värde-flaggor behåller dina gamla `--set`
+
+Det här luras lätt, för det är tvärtemot intuitionen. När du kör `helm upgrade`
+**utan** några värde-flaggor (`--set`/`-f`) så *återanvänder* Helm den förra
+releasens användar-angivna värden (motsvarar `--reuse-values`) — den faller
+**inte** tillbaka på chartets `values.yaml`. Ger du inga nya värden tolkar Helm det
+som "behåll det jag redan satt".
+
+Vi gick rakt in i den när vi skalade workern:
+
+| Revision | Kommando | `replicas.worker` | Resultat |
+|---|---|---|---|
+| 1 | `helm install presentation ./chart` | 1 (chart-default) | 1 worker |
+| 2 | `helm upgrade … --set replicas.worker=3` | 3 (override) | 3 workers |
+| 3 | `helm upgrade presentation ./chart` *(inga flaggor)* | **3** — overriden *återanvändes* | **fortfarande 3** ← fällan |
+| 4 | `helm upgrade … --reset-values` | 1 (tillbaka till chart-default) | 1 worker |
+
+**Se vad releasen faktiskt tror:**
+```bash
+helm get values presentation     # visar bara DINA overrides (tom = inga → allt från values.yaml)
+```
+
+**Så här styr du det medvetet:**
+- `--set x=y` / `-f fil.yaml` → lägg på/ändra ett värde (ovanpå det som redan gäller).
+- `--reset-values` → släng alla tidigare overrides, använd chartets `values.yaml`.
+- `--reuse-values` → behåll förra releasens värden explicit (samma som "inga flaggor").
+
+Lärdomen: vill du att en ändring i `values.yaml` ska slå igenom, se till att inget
+gammalt `--set` ligger kvar och skuggar den — kör `--reset-values`, eller sätt
+värdet explicit.
+
+### Förhållandet till `k8s/`
+
+Vi **behöll** `k8s/` som den handskrivna referensen att jämföra mot — chartet
+ersätter den inte. Kör du båda samtidigt krockar de dock (samma objekt-namn), så
+välj en väg i taget: `kubectl apply -f k8s/` **eller** `helm install`.
+
+### Verifierat
+
+På det (ombyggda) 3-nodsklustret med **Helm v4.2.2**: `helm lint ./chart` rent →
+`helm template` → `helm install presentation ./chart` (REVISION 1, `deployed`) →
+alla fyra poddar `Running` → uppladdning via UI:t gav en rapport. Exakt samma
+resultat som `apply`, men nu paketerat.
+
+---
+
+## 11. Hemligheter och konfiguration
 
 - **Gemini-nyckeln** ligger i en Kubernetes-**Secret** (`presentation-secrets`),
   skapad från `.env`:
@@ -353,7 +491,7 @@ källkod  →(bygg)→  image  →(push)→  registry (ghcr)  →(pull)→  nod 
 
 ---
 
-## 11. Vad varje stage lärde oss
+## 12. Vad varje stage lärde oss
 
 Speglar [`mvp-plan.md`](mvp-plan.md). Alla stegen nedan är **klara**.
 
@@ -371,10 +509,14 @@ Speglar [`mvp-plan.md`](mvp-plan.md). Alla stegen nedan är **klara**.
 - **Stage 5 — React-frontend:** React + TypeScript, anropa API från en SPA, CORS
   och varför det finns, bygga/servera statiska filer med nginx, två hosts bakom
   en ingress. **Uppföljning:** runtime-konfig så en image funkar i flera miljöer.
+- **Stage 6 — DevOps-polish (pågår, en sak i taget):** **Helm** — paketera
+  manifesten till ett chart. Chart/values/release, mallhål (`{{ .Values… }}`),
+  och `install`/`upgrade`/`rollback`/`uninstall` som *en* enhet. Varför det är
+  värt besväret (och när det *inte* är det): se [avsnitt 10](#10-helm-paketera-manifesten-och-varför).
 
 ---
 
-## 12. Begrepp och kommandon (fusklapp)
+## 13. Begrepp och kommandon (fusklapp)
 
 Kommandon som rör **infra** (podman, kubectl, minikube) kör du själv i din egen
 terminal — det är så du lär dig.
@@ -418,7 +560,7 @@ page application. *CORS* = browserns regel för korsande origins.
 
 ---
 
-## 13. Kända begränsningar och nästa steg
+## 14. Kända begränsningar och nästa steg
 
 **Begränsningar just nu (medvetna, för enkelhetens skull):**
 - **Redis ligger i minnet** (ingen PVC). Byts redis-podden ut försvinner kön och
@@ -431,7 +573,7 @@ page application. *CORS* = browserns regel för korsande origins.
 **Kandidater till Stage 6 (en sak i taget, när du vill):**
 - **Beständig Redis (PVC)** — så kö/rapporter överlever en pod-omstart.
 - **Hemligheter på riktigt** — Sealed Secrets eller External Secrets.
-- **Helm** — paketera YAML:en till ett återanvändbart chart.
+- ~~**Helm** — paketera YAML:en till ett återanvändbart chart.~~ ✅ **Klart** — se [avsnitt 10](#10-helm-paketera-manifesten-och-varför).
 - **Observability** — health/readiness-probes, sedan loggar/metrics.
 - **GitOps** — Argo CD / Flux: klustret synkar sig självt från repot.
 

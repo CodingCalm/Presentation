@@ -1,0 +1,40 @@
+# .NET-API:t: ytterdörren. En Deployment + en Service (Ingress pekar på Servicen).
+# Behöver bara veta var Redis finns – ingen Gemini-nyckel här (bara workern ringer Gemini).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: presentation-api              # namnet hålls fast (Ingress + DNS pekar hit)
+spec:
+  replicas: {{ .Values.replicas.api }}   # antal kommer nu från values.yaml
+  selector:
+    matchLabels:
+      app: presentation-api
+  template:
+    metadata:
+      labels:
+        app: presentation-api
+    spec:
+      containers:
+        - name: api
+          # Image + tagg byggs ihop från values.yaml: images.api + ":" + imageTag
+          image: {{ .Values.images.api }}:{{ .Values.imageTag }}
+          imagePullPolicy: {{ .Values.pullPolicy }}
+          ports:
+            - containerPort: 8080         # porten .NET lyssnar på inne i containern
+          env:
+            - name: REDIS_URL
+              valueFrom:
+                configMapKeyRef:           # hämtar REDIS_URL ur ConfigMap
+                  name: presentation-config
+                  key: REDIS_URL
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: presentation-api                 # Ingress pekar på detta namn
+spec:
+  selector:
+    app: presentation-api
+  ports:
+    - port: 8080
+      targetPort: 8080

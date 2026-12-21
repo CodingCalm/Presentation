@@ -116,4 +116,25 @@ just end up with working code.
   effect; a Deployment spec change rolls out on `apply` by itself. Parked ideas:
   [docs/phase-2-ideas.md](docs/phase-2-ideas.md). See [docs/mvp-plan.md](docs/mvp-plan.md).
 
+- **Stage 6 (DevOps polish)** — in progress, one item at a time.
+  - **Helm — done.** The hand-written `k8s/` manifests are now also packaged as a
+    Helm chart in `chart/` (one release installs the whole app). Kept deliberately
+    simple ("enkelt först"): same per-service split as `k8s/`, Swedish comments
+    preserved, only the values that actually vary lifted into `values.yaml` —
+    `imageTag`, the three `images.*`, `pullPolicy`, `replicas.{api,worker,ui}`,
+    the `config.*` block (→ ConfigMap) and `hosts.{ui,api}` (→ Ingress). Resource
+    **names are NOT templated** on purpose, so cross-service DNS (`redis`,
+    `presentation-api`) keeps working. `redis:7` left hardcoded (external image,
+    never varies per env). `Chart.yaml` is chart `apiVersion: v2` (Helm 3/4
+    format). The Gemini key stays **out of the chart** — still the out-of-band
+    Secret `presentation-secrets`. The old `k8s/` manifests are **kept** as the
+    hand-written reference to compare against; the chart doesn't replace them.
+    Gotcha learned: Go templating runs over the whole file text, so `{{ }}` even
+    inside a YAML `#` comment is evaluated — don't write literal braces in chart
+    comments. Verified on the (rebuilt) 3-node minikube with **Helm v4.2.2**:
+    `helm lint ./chart` clean → `helm template` → `helm install presentation ./chart`
+    (REVISION 1, `deployed`) → all four pods Running → upload through the UI
+    returned a report. Everyday commands: `helm upgrade presentation ./chart`
+    (e.g. `--set replicas.worker=3`), `helm uninstall presentation`.
+
 Note: this machine has **podman**, not docker (same commands).

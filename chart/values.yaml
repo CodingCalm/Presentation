@@ -1,0 +1,39 @@
+# values.yaml — ALLA värden som kan variera, samlade på ETT ställe.
+# Mallarna i templates/ har "hål" som {{ .Values.imageTag }} — Helm fyller i dem härifrån.
+# Byt miljö genom att ändra här, ELLER tillfälligt vid install:
+#   helm install ... --set imageTag=v1.2.3 --set replicas.worker=3
+# (--set vinner över det som står i filen.)
+
+# Gemensam tagg för våra tre egna images. CI taggar varje bygge både :latest och :<sha>.
+# Väg B (ghcr): lämna 'latest'. Vill du pinna en exakt version: sätt t.ex. en commit-sha här.
+imageTag: latest
+
+# Våra tre egna images (UTAN tagg — taggen sätts av imageTag ovan).
+images:
+  api: ghcr.io/codingcalm/presentation-api
+  worker: ghcr.io/codingcalm/presentation-worker
+  ui: ghcr.io/codingcalm/presentation-ui
+
+# Hämtstrategi för images. 'Always' = hämta alltid senaste :latest från ghcr (väg B).
+# Bygger du lokalt och 'minikube image load'-ar (väg A): sätt 'IfNotPresent' istället.
+pullPolicy: Always
+
+# Antal repliker per tjänst. Workern är den intressanta att skala upp — flera workers
+# delar på samma kö (RPOP är atomärt, så varje jobb går till exakt en worker).
+replicas:
+  api: 1
+  worker: 1
+  ui: 1
+
+# Icke-hemlig konfig. Hamnar i ConfigMap:en 'presentation-config'. Byt per miljö.
+# (Gemini-NYCKELN är INTE här — den ligger kvar i en Secret som skapas utanför git.)
+config:
+  geminiModel: "gemini-3.8-flash"            # byt modell här om du vill
+  geminiTimeoutS: "90"                        # sekunder innan appen ger upp mot Gemini
+  redisUrl: "redis://redis:6379"              # API + worker hittar Redis via Service-namnet 'redis'
+  apiBaseUrl: "http://api.presentation.local" # UI:t läser denna vid start (runtime-konfig)
+
+# Värdnamn för ingress. Lägg båda i /etc/hosts mot 'minikube ip'.
+hosts:
+  ui: presentation.local
+  api: api.presentation.local

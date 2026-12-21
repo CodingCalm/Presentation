@@ -1,0 +1,41 @@
+# React-UI:t: statiska filer serverade av nginx. En Deployment + Service.
+# Statslöst → kan skalas till fler repliker fritt (ingen sticky session behövs).
+# Känner INTE till API:t här – webbläsaren anropar api-hosten direkt. Vilken adress UI:t
+# skickar webbläsaren till sätts vid containerstart via API_BASE_URL (runtime-konfig).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: presentation-ui
+spec:
+  replicas: {{ .Values.replicas.ui }}   # antal kommer nu från values.yaml
+  selector:
+    matchLabels:
+      app: presentation-ui
+  template:
+    metadata:
+      labels:
+        app: presentation-ui
+    spec:
+      containers:
+        - name: ui
+          image: {{ .Values.images.ui }}:{{ .Values.imageTag }}
+          imagePullPolicy: {{ .Values.pullPolicy }}
+          ports:
+            - containerPort: 80           # nginx lyssnar på 80
+          env:
+            - name: API_BASE_URL          # läses vid start av 40-config.sh -> config.js
+              valueFrom:
+                configMapKeyRef:           # värdet kommer från ConfigMap:en (byt per miljö)
+                  name: presentation-config
+                  key: API_BASE_URL
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: presentation-ui                  # Ingress pekar på detta namn
+spec:
+  selector:
+    app: presentation-ui
+  ports:
+    - port: 80
+      targetPort: 80

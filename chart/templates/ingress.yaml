@@ -1,0 +1,31 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: presentation
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-body-size: "0"   # tillåt stora uppladdningar (ingen gräns)
+spec:
+  ingressClassName: nginx          # använd nginx-controllern (minikube ingress-addon)
+  rules:
+    # --- React-UI:t -------------------------------------------------------
+    - host: {{ .Values.hosts.ui }}   # värdnamnet vi skriver i webbläsaren (från values.yaml)
+      http:
+        paths:
+          - path: /
+            pathType: Prefix         # matcha allt under "/"
+            backend:
+              service:
+                name: presentation-ui   # statiska filerna (nginx)
+                port:
+                  number: 80
+    # --- .NET-API:t (egen host → därför CORS i API:t) ---------------------
+    - host: {{ .Values.hosts.api }}  # lägg till i /etc/hosts, samma minikube ip
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: presentation-api  # ytterdörren för jobben
+                port:
+                  number: 8080

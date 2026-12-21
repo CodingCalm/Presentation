@@ -1,0 +1,12 @@
+apiVersion: v1                 # vilken del av Kubernetes-API:t objektet hör till
+kind: ConfigMap                # objekttypen
+metadata:
+  name: presentation-config    # namnet vi refererar till från Deployment (hålls fast!)
+data:
+  # Värdena kommer nu från values.yaml (config:-blocket) istället för att vara hårdkodade.
+  # Dubbla krullparenteser nedan är Helm-mallhål; .Values pekar in i values.yaml.
+  # (OBS: skriv aldrig krullparenteserna i en kommentar — Helm kör dem ändå!)
+  GEMINI_MODEL: "{{ .Values.config.geminiModel }}"
+  GEMINI_TIMEOUT_S: "{{ .Values.config.geminiTimeoutS }}"
+  REDIS_URL: "{{ .Values.config.redisUrl }}"
+  API_BASE_URL: "{{ .Values.config.apiBaseUrl }}"   # UI:t läser denna vid start (runtime-konfig)

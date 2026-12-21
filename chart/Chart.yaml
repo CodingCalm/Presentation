@@ -1,0 +1,9 @@
+# Chartets "ID-kort". Helm läser denna först för att veta vad paketet är.
+apiVersion: v2                 # chart-formatet. v2 = Helm 3 (det du har).
+name: presentation             # chartets namn (används i release-namn, labels m.m.)
+description: Presentationsanalys — API, worker, UI och Redis, paketerat som ett Helm-chart.
+type: application              # 'application' = ett chart som installeras (motsats: 'library')
+
+# TVÅ olika versioner, lätt att blanda ihop:
+version: 0.1.0                 # CHARTETS version. Höj denna när du ändrar själva chartet.
+appVersion: "1.0.0"            # versionen på APPEN chartet installerar. Bara informativt.
