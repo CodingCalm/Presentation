@@ -228,11 +228,37 @@ Add these only when the earlier stages are solid. Pick one at a time:
      **worker crashes into `CrashLoopBackOff`** when Redis disappears (it assumes
      Redis is always there — `r.ping()` at startup and `r.rpop()` in the loop are
      unguarded). Open follow-ups parked below.
-  2. **Metrics endpoints** — expose `/metrics` in Prometheus format from the
-     services (API via `prometheus-net`, worker via `prometheus_client`): request
-     counts/latency, queue depth, jobs processed/failed.
-  3. **Prometheus** — deploy into the cluster and scrape those endpoints.
-  4. **Grafana** — dashboards on top of Prometheus (the actual goal).
+  2. **Metrics endpoints** — expose `/metrics` in Prometheus text format.
+     - **API ✅ Done** — added the `prometheus-net.AspNetCore` package and two
+       lines in `Program.cs` (`app.UseHttpMetrics()` + `app.MapMetrics()`), so the
+       API serves `/metrics` on :8080 with auto-collected HTTP stats
+       (`http_requests_received_total`, `http_request_duration_seconds` histogram)
+       plus .NET runtime metrics. Deployed the Helm way:
+       `helm upgrade presentation ./chart --set imageTag=<commit-sha>` (CI tags each
+       build `:latest` **and** `:<sha>`; bumping the tag forces a deterministic
+       rollout — no `kubectl rollout restart` needed). Verified in-cluster via
+       `kubectl port-forward deployment/presentation-api 8080:8080` + `curl /metrics`
+       (the only traffic so far is the probes themselves hitting `/healthz`/`/readyz`).
+     - **Worker — TODO** — the worker has no HTTP server today, so give it a small
+       one via `prometheus_client` (`start_http_server`), exposing OUR OWN metrics:
+       `jobs_processed_total`, `jobs_failed_total`, a queue-depth gauge. (Bonus: that
+       HTTP server is also what a future worker readiness probe would use.)
+  3. **Prometheus — NEXT (planned 2026-12-22)** — deploy into the cluster and scrape
+     the `/metrics` endpoints. **Decided approach:** hand-write it first (same
+     "understand it before Helm" habit as `k8s/`), as ONE new file
+     `k8s/monitoring/prometheus.yaml` holding three objects:
+     (a) a **ConfigMap** with a minimal `prometheus.yml` whose scrape config points
+     at the **static target** `presentation-api:8080` (Service DNS, like how the app
+     finds `redis`) — deliberately skipping Kubernetes service discovery + RBAC for
+     now; (b) a **Deployment** running the official `prom/prometheus` image, mounting
+     that config; (c) a **Service**. Reach the Prometheus UI via `kubectl port-forward`
+     (no ingress needed yet); confirm the API shows up as a target in state `UP`, then
+     run a first PromQL query. Kept separate from the app chart/`k8s/` because
+     monitoring is its own concern. The worker is added as a second scrape target
+     once its `/metrics` exists.
+  4. **Grafana** — deploy Grafana (likely `k8s/monitoring/grafana.yaml`), add
+     Prometheus as a data source, build a first panel/dashboard. This is the actual
+     goal of the observability track.
 
   Parked follow-ups from step 1: make `/readyz` fail fast (short Redis command
   timeout → real 503 instead of a probe timeout); decide the worker's story

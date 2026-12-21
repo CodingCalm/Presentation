@@ -128,6 +128,25 @@ just end up with working code.
     out rather than returning 503 when Redis is gone (StackExchange.Redis hangs on
     reconnect). Next steps + parked follow-ups in [docs/mvp-plan.md](docs/mvp-plan.md)
     (Stage 6 → Observability). UI and worker have no probes yet.
+  - **Observability → step 2, metrics endpoints — API done, worker TODO.** The API
+    now serves Prometheus metrics on `/metrics` (:8080): added the
+    `prometheus-net.AspNetCore` package to `api/Presentation.Api.csproj` and two
+    lines in `api/Program.cs` (`app.UseHttpMetrics()` before the endpoints,
+    `app.MapMetrics()` before `app.Run()`) — auto-collected HTTP request
+    count/latency-histogram + .NET runtime metrics, no custom code. Shipped via the
+    Helm-native path: `helm upgrade presentation ./chart --set imageTag=<sha>` (CI
+    tags every build `:latest` AND `:<sha>`; bumping `imageTag` forces a
+    deterministic rollout, so no `kubectl rollout restart` and no reliance on the
+    moving `:latest`). Verified in-cluster with `kubectl port-forward` + `curl
+    /metrics`. **Worker still TODO:** it has no HTTP server, so it needs a small one
+    (`prometheus_client.start_http_server`) exposing our own counters
+    (`jobs_processed_total`, `jobs_failed_total`, queue-depth gauge).
+  - **Observability → step 3, Prometheus — NEXT (planned next session).** Decided:
+    hand-write `k8s/monitoring/prometheus.yaml` (ConfigMap `prometheus.yml` with a
+    static scrape target `presentation-api:8080`, a `prom/prometheus` Deployment, a
+    Service), reach the UI via `kubectl port-forward`, confirm the API target is
+    `UP`. Then step 4 is Grafana. Full plan in
+    [docs/mvp-plan.md](docs/mvp-plan.md) (Stage 6 → Observability).
   - **Helm — done.** The hand-written `k8s/` manifests are now also packaged as a
     Helm chart in `chart/` (one release installs the whole app). Kept deliberately
     simple ("enkelt först"): same per-service split as `k8s/`, Swedish comments
