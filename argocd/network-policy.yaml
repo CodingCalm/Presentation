@@ -1,0 +1,22 @@
+# Tillfällig lösning: släpp in all trafik från klustret till Argos poddar.
+#
+# Varför: Argo installerar egna NetworkPolicies. kindnet (klustrets nätverk) märker
+# godkända anslutningar så att SVAREN släpps igenom, men minikubes Linuxkärna saknar
+# funktionen som behövs (CONFIG_NETFILTER_NETLINK_GLUE_CT). Märkningen sätts aldrig,
+# svaren kastas, och Argos delar når inte varandra.
+#
+# Regler adderas: den här öppnar utan att Argos egna behöver tas bort.
+# Priset: Argos poddar saknar brandvägg inne i klustret. Okej i ett labb, INTE i produktion.
+# Ta bort filen när kärnan har stödet, eller i ett kluster med annat nätverk (t.ex. Calico).
+#
+# Läggs in för hand, efter Argo CD: kubectl apply -f argocd/network-policy.yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-all-ingress
+  namespace: argocd
+spec:
+  podSelector: {}                        # alla poddar i namespacet argocd
+  policyTypes: [Ingress]                 # gäller bara trafik IN
+  ingress:
+    - {}                                 # från vem som helst, på alla portar

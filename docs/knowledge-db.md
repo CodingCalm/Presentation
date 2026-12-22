@@ -857,7 +857,22 @@ page application. *CORS* = browserns regel för korsande origins.
 - ~~**Hemligheter på riktigt** — Sealed Secrets.~~ ✅ **Klart** — se [avsnitt 12](#12-hemligheter-och-konfiguration).
 - ~~**Helm** — paketera YAML:en till ett återanvändbart chart.~~ ✅ **Klart** — se [avsnitt 10](#10-helm-paketera-manifesten-och-varför).
 - ~~**Observability** — probes, metrics, Prometheus, Grafana.~~ ✅ **Klart** — se [avsnitt 11](#11-observability-mäta-klustret-prometheus--grafana). Kvar: beständighet (PVC) för Prometheus/Grafana + dashboards-som-kod.
-- **GitOps** — Argo CD / Flux: klustret synkar sig självt från repot.
+- **GitOps (Argo CD)** — *pågår*: klustret synkar sig självt från repot. Installerat
+  (v3.6.7, namespace `argocd`) och kopplat till `chart/` via `argocd/application.yaml`,
+  synkat för hand (`Synced`, `Healthy`). Automatisk synk är tillagd i filen men ännu ej testad.
+
+  **Fälla: Argo hängde sig på `lookup argocd-redis: i/o timeout`.** Argo installerar
+  NetworkPolicies (brandväggsregler mellan poddar). `kindnet`, som sköter klustrets nätverk,
+  märker varje godkänd anslutning så att *svaren* släpps igenom. Men minikubes Linuxkärna
+  (även i senaste v1.39.0) är byggd utan `CONFIG_NETFILTER_NETLINK_GLUE_CT`, som behövs för
+  att sätta märkningen. Svaren ser då ut som nya inkommande anslutningar och kastas. Det
+  drabbar **varje podd med en NetworkPolicy** i klustret, inte bara Argos.
+  Lösning: en extra regel, `allow-all-ingress` (`argocd/network-policy.yaml`). Regler adderas, så den öppnar
+  utan att Argos egna behöver tas bort. Priset: Argos poddar saknar brandvägg inne i
+  klustret, vilket är okej i ett labb.
+
+  **Så hittades det:** samma testpodd med och utan Argos etikett
+  (`kubectl run ... --labels=...`). Bara den med etikett fick timeout, alltså var det regeln.
 
 Parkerade produktidéer (inte MVP) finns i [`phase-2-ideas.md`](phase-2-ideas.md).
 

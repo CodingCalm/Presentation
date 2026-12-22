@@ -211,6 +211,13 @@ just end up with working code.
     `presentation-secrets`. The worker and the chart are unchanged, and the file is
     not part of the chart. Verified: a deleted Secret was recreated within 5s. Keep
     `.env`: a new cluster has a new private key, so the file must be re-sealed.
+  - **GitOps (Argo CD) — in progress.** v3.6.7 in namespace `argocd`;
+    `argocd/application.yaml` tracks `chart/` on `main`. Synced once by hand; automated
+    sync (`selfHeal` on, `prune` off) added, not yet tested. `argocd/network-policy.yaml`
+    (allow all ingress in `argocd`) is required: minikube's kernel lacks
+    `NETFILTER_NETLINK_GLUE_CT`, so kindnet drops replies to any pod selected by a
+    NetworkPolicy. Both files are applied by hand.
+    Don't run `helm upgrade/uninstall presentation` once Argo has taken over.
   - **Helm — done.** The hand-written `k8s/` manifests are now also packaged as a
     Helm chart in `chart/` (one release installs the whole app). Kept deliberately
     simple ("enkelt först"): same per-service split as `k8s/`, Swedish comments

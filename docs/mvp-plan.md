@@ -312,7 +312,12 @@ Add these only when the earlier stages are solid. Pick one at a time:
   multi-node clusters; needs `minikube addons enable csi-hostpath-driver`. Verified: a
   test key survived deleting the Redis pod twice. Follow-up ✅ Done:
   jobs expire after 7 days (TTL set in `api/Program.cs`), verified with `redis-cli TTL`.
-- **GitOps** — Argo CD or Flux: the cluster syncs itself from this repo.
+- **GitOps** — *in progress:* Argo CD v3.6.7 is installed (namespace `argocd`) and
+  `argocd/application.yaml` points it at `chart/` on `main`. First manual sync done;
+  automated sync (`selfHeal` on, `prune` off) added, not yet tested. Needs
+  `argocd/network-policy.yaml`: minikube's kernel lacks `NETFILTER_NETLINK_GLUE_CT`, so
+  kindnet drops replies to any pod selected by a NetworkPolicy. Next: a tag per image,
+  since Argo can't see new code behind `:latest`.
 - **Managed cluster** — move from local k3d to a cheap managed cluster to see the
   real thing.
 

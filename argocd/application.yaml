@@ -1,0 +1,22 @@
+# Talar om för Argo CD vad det ska hålla koll på:
+#   "håll chart/ på main i synk med namespacet default i det här klustret".
+# Filen beskriver HUR appen rullas ut, inte appen själv – därför en egen mapp.
+# Läggs in en gång: kubectl apply -f argocd/application.yaml
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: presentation                     # blir också Helm-releasens namn
+  namespace: argocd                      # Application-objekt bor hos Argo, inte hos appen
+spec:
+  project: default                       # Argos inbyggda projekt, räcker för oss
+  source:                                # VARIFRÅN: facit i git
+    repoURL: https://github.com/CodingCalm/Presentation.git   # publikt, ingen inloggning
+    targetRevision: main
+    path: chart                          # Argo ser Chart.yaml och kör 'helm template' själv
+  destination:                           # VART: klustret som Argo självt kör i
+    server: https://kubernetes.default.svc
+    namespace: default
+  syncPolicy:
+    automated:                           # synka själv när main ändras
+      prune: false                       # radera INTE sådant som försvinner ur git
+      selfHeal: true                     # återställ om någon ändrar klustret för hand
