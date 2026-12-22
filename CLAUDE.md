@@ -28,6 +28,10 @@ just end up with working code.
    run them yourself. Explain each command and what it does, then let the owner
    type it in their own terminal. Writing or editing files is fine when asked;
    executing the infra commands is theirs, so they learn by doing.
+9. **Keep the knowledge base current.** Whenever we learn or build something new,
+   update [docs/knowledge-db.md](docs/knowledge-db.md) (the running learning log) as
+   part of the same work — not only `CLAUDE.md` and `docs/mvp-plan.md`. Capture the
+   *why* and the gotchas, in the same plain, teaching tone. Do this unprompted.
 
 ## Current status
 

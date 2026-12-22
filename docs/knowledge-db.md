@@ -24,10 +24,11 @@ beskriver hur det faktiskt hänger ihop nu när stegen är klara.
 8. [Runtime-konfig (dev/prod)](#8-runtime-konfig-devprod)
 9. [DevOps-kedjan: från kod till körande pod](#9-devops-kedjan-från-kod-till-körande-pod)
 10. [Helm: paketera manifesten (och varför)](#10-helm-paketera-manifesten-och-varför) ← Stage 6
-11. [Hemligheter och konfiguration](#11-hemligheter-och-konfiguration)
-12. [Vad varje stage lärde oss](#12-vad-varje-stage-lärde-oss)
-13. [Begrepp och kommandon (fusklapp)](#13-begrepp-och-kommandon-fusklapp)
-14. [Kända begränsningar och nästa steg](#14-kända-begränsningar-och-nästa-steg)
+11. [Observability: mäta klustret (Prometheus + Grafana)](#11-observability-mäta-klustret-prometheus--grafana) ← Stage 6
+12. [Hemligheter och konfiguration](#12-hemligheter-och-konfiguration)
+13. [Vad varje stage lärde oss](#13-vad-varje-stage-lärde-oss)
+14. [Begrepp och kommandon (fusklapp)](#14-begrepp-och-kommandon-fusklapp)
+15. [Kända begränsningar och nästa steg](#15-kända-begränsningar-och-nästa-steg)
 
 ---
 
@@ -178,7 +179,7 @@ webbläsaren: en för att hämta själva sidan, en för att prata med API:t.
 
 ### Redis (`redis:7`, standardimage)
 - Kön (`jobs`-listan) **och** mellanlager för jobbens status/rapport.
-- Ligger **i minnet** (ingen disk/PVC ännu) — se [avsnitt 14](#14-kända-begränsningar-och-nästa-steg).
+- Ligger **i minnet** (ingen disk/PVC ännu) — se [avsnitt 15](#15-kända-begränsningar-och-nästa-steg).
 
 ### Worker — `worker/` (Python)
 - Pollar kön med `RPOP` (inte blockerande `BRPOP` — det timeout:ar mot rootless
@@ -203,6 +204,17 @@ kvar "för alltid" — men eftersom Redis saknar disk betyder det i praktiken
 *tills redis-podden byts ut* (omschemaläggs, `rollout restart`, `minikube
 delete`). Då försvinner allt. Hasharna växer dessutom på hög med tiden; ett
 vanligt grepp senare är att sätta `EXPIRE job:<id> 86400` (självdö efter 24 h).
+
+**Stateless vs stateful — därför skalas Redis inte som de andra.** API, worker och
+UI är *stateless*: de äger ingen egen data, så vilken replik som helst duger och du
+kan skala dem fritt (det var hela React-valet). Redis är *stateful* — den **är** den
+delade datan. Skalar du redis-Deployment:en till flera repliker får du flera
+*separata* Redis i minnet som inte delar data; Service:n lastbalanserar slumpvis →
+API:t lägger ett jobb i en pod, workern pollar en annan → jobb "försvinner", helt
+tyst (inget felmeddelande). Så: **skala workern, aldrig Redis.** Vill man på riktigt
+ha flera Redis krävs replikering/kluster via en `StatefulSet` (stabil identitet + PVC
+per pod), inte en vanlig Deployment — en helt egen värld, långt bortom den här appens
+behov.
 
 Titta själv (infra, kör i egen terminal):
 ```bash
@@ -455,6 +467,22 @@ Lärdomen: vill du att en ändring i `values.yaml` ska slå igenom, se till att 
 gammalt `--set` ligger kvar och skuggar den — kör `--reset-values`, eller sätt
 värdet explicit.
 
+### Fälla 3: `--set imageTag=<sha>` kräver att committen byggde *alla* tre images
+
+CI (`build.yml`) bygger bara den image vars **mapp ändrats** (via `dorny/paths-filter`).
+Men chartet har *ett* `imageTag` som gäller **alla tre** images. Kör du `helm upgrade
+--set imageTag=<sha>` med en SHA från en commit som bara rörde `api/`, finns
+`presentation-api:<sha>` men **inte** `presentation-ui:<sha>` / `presentation-worker:<sha>`.
+Resultat: api rullar fint, medan ui/worker fastnar i `ImagePullBackOff` (`not found`)
+— och eftersom de *gamla* poddarna lever vidare märks det först vid en omstart
+(t.ex. efter `minikube start`).
+
+Vi gick rakt i den en morgon efter `minikube start`: gårdagens `metrics`-commit var
+api-only, så releasen pekade ui/worker mot en SHA som aldrig byggts. Fix: peka om till
+en tagg som finns för alla tre — enklast `helm upgrade presentation ./chart --set
+imageTag=latest`. En SHA-pinning funkar bara om committen rörde alla tre tjänsterna
+(så CI byggde alla tre med samma SHA).
+
 ### Förhållandet till `k8s/`
 
 Vi **behöll** `k8s/` som den handskrivna referensen att jämföra mot — chartet
@@ -470,7 +498,150 @@ resultat som `apply`, men nu paketerat.
 
 ---
 
-## 11. Hemligheter och konfiguration
+## 11. Observability: mäta klustret (Prometheus + Grafana)
+
+Stage 6:s observability-spår. Målet: kunna **se** vad som händer i klustret i stället
+för att gissa. Byggt i fyra små steg (probes → metrics-endpoints → Prometheus →
+Grafana), handskrivet i `k8s/monitoring/` (samma "förstå innan Helm"-vana som `k8s/`;
+monitoring hålls medvetet skilt från appen — det är dess egen angelägenhet och ligger
+*inte* i Helm-chartet).
+
+### Två verktyg, två roller
+
+- **Prometheus** — *samlar in och lagrar* mätvärden (en tidsserie-databas). Den
+  **hämtar** (scrapar) `/metrics` från varje tjänst var 15:e sekund och sparar
+  siffrorna. Frågespråk: **PromQL**.
+- **Grafana** — *visualiserar* datan i dashboards. Den äger ingen egen data; den
+  frågar Prometheus.
+
+Prometheus = insamling + lager; Grafana = fönstret mot datan.
+
+### Pull, inte push (och varför det spelar roll)
+
+Prometheus **hämtar** själv — tjänsterna skickar ingenting. Alltså måste varje tjänst
+som ska mätas **lyssna på HTTP och svara på `/metrics`**:
+
+- **API:t** är redan en webbserver → räckte med två rader (`app.UseHttpMetrics()` +
+  `app.MapMetrics()`, paketet `prometheus-net.AspNetCore`). Serverar `/metrics` på :8080.
+- **Workern** var *ingen* server — bara en loop som hämtar ur Redis. Den hade ingen
+  dörr att knacka på. Därför gav vi den en egen liten HTTP-server:
+  `prometheus_client.start_http_server(8000)` i en **bakgrundstråd** (loopen blockeras
+  inte). Paket: `prometheus-client`.
+
+> **Azure-parallell:** Application Insights är typiskt **push** (SDK:t skickar
+> telemetri *ut* till tjänsten). Prometheus är motsatsen — den drar in. Samma mål,
+> motsatt riktning.
+
+### Två sorters mätvärden: counter vs gauge
+
+| Typ | Beteende | Exempel (våra) | Frågas med |
+|---|---|---|---|
+| **Counter** | växer bara (nollas vid omstart) | `jobs_processed_total`, `jobs_failed_total`, `http_requests_received_total` | `rate(...[5m])` — takten, inte totalen |
+| **Gauge** | upp och ner, ett nuläge | `jobs_queue_depth`, `up`, minne | läs rakt av |
+
+Bil-liknelsen: counter = vägmätaren (bara uppåt), gauge = hastighetsmätaren (upp/ner).
+I workern ökas counters med `.inc()` (symmetriskt i loopen: lyckat → `JOBS_PROCESSED`,
+fel → `JOBS_FAILED`), och gaugen sätts med `.set(r.llen("jobs"))` varje varv.
+
+### Service bara för metrics (och 1-replica-haken)
+
+Workern hade ingen Service (inget anropar in till den). För att Prometheus ska nå den
+på ett *stabilt namn* (inte flyktiga pod-IP:n) la vi till en Service
+`presentation-worker:8000` — enbart för skrapning.
+
+**Viktig hake:** en ClusterIP-Service **lastbalanserar** varje anrop till en slumpvis
+pod. Med *en* worker funkar ett statiskt scrape-mål perfekt. Men skalar du workern till
+flera repliker skulle varje skrap träffa en slumpvis pod → counters hoppar och blir
+meningslösa. Rätt lösning då är **Kubernetes service discovery** (Prometheus upptäcker
+och skrapar *varje* pod för sig, med egen `instance`-etikett) + RBAC — parkerat tills
+vi faktiskt skalar. Alltså: att skala workern är själva triggern att byta till service
+discovery.
+
+### Prometheus: configen och `up`
+
+`k8s/monitoring/prometheus.yaml` = ConfigMap (`prometheus.yml` med statiska scrape-mål)
++ Deployment (`prom/prometheus`, monterar configen på `/etc/prometheus`) + Service
+(:9090). Två mål: `presentation-api:8080` och `presentation-worker:8000`.
+
+- `up` → `1` om målet nås, `0` annars. `up{job="presentation-api"}` = 1 betyder lyckad
+  scrape. Samma info finns under **Status → Targets** i UI:t.
+- `prometheus.yml` ligger i en ConfigMap. Prometheus läser den bara **vid start** och
+  bevakar den inte, så efter `kubectl apply` av en config-ändring behövs
+  `kubectl rollout restart deployment/prometheus` för att den ska slå igenom. (Mönstret
+  från [avsnitt 6](#6-kubernetes-byggstenarna-vi-använder): `apply` uppdaterar objektet,
+  men en körande process börjar inte använda det nya av sig själv.)
+
+### Grafana: datakälla som kod + `access: proxy`
+
+`k8s/monitoring/grafana.yaml` = ConfigMap + Deployment (`grafana/grafana`, :3000) +
+Service. Datakällan **provisioneras som kod**: en ConfigMap monterad på
+`/etc/grafana/provisioning/datasources`, som pekar på `http://prometheus:9090`. Så
+Grafana kommer upp **redan kopplad** — inget klickande. Login `admin`/`admin`.
+
+`access: proxy` betyder att **Grafana-servern** (i sin pod) frågar Prometheus — inte din
+browser. Därför funkar det interna namnet `prometheus` (cluster-DNS): browsern når aldrig
+`prometheus`, men Grafana-podden gör det. Kedjan vid en panel:
+
+```
+browser ─(port-forward)→ Grafana-pod ─(http://prometheus:9090/api/v1/...)→ Prometheus-pod
+        ←──────────────── graf ←──────────────────── JSON (tidsserier) ←──┘
+```
+
+### port-forward: admin-tunneln
+
+Varken Prometheus eller Grafana har Ingress (med flit). Vi når deras UI via
+`kubectl port-forward deployment/<namn> <lokal>:<pod>`, t.ex. `9091:9090` eller
+`3000:3000`.
+
+Vad det är: `kubectl` öppnar en port på **din laptop** och rör den genom **Kubernetes
+API-servern** (som kubectl redan är inloggad mot) rakt in till podden. Det är **inte** en
+publik dörr som Ingress — det är **admin-tunneln du redan har nycklarna till**, tillfällig
+och bara för dig. Perfekt för att snabbt peta på ett internt UI medan man lär sig; inte
+för produktion. (Vänster port = din laptop, höger = podden; de får skilja sig — vi körde
+`9091:9090` när 9090 var upptagen lokalt. Stänger du tunneln händer inget med poddarna,
+du tappar bara din väg in.)
+
+### Probes: liveness vs readiness
+
+En **probe** är en hälsokontroll du konfigurerar i Deployment:en; Kubernetes knackar på
+en endpoint och **agerar** på svaret:
+
+- **livenessProbe** misslyckas → **starta om** containern (botar en *hängd* process).
+- **readinessProbe** misslyckas → **ta ur trafik** (ur Service:ns endpoints), *ingen*
+  omstart; tillbaka när den svarar igen.
+
+Utan probe vet k8s bara "körs processen?" — den missar *hängd men levande* och *inte redo
+än*. (En process som faktiskt **dör** startas om ändå, helt utan probe.)
+
+| Tjänst | Endpoint att proba | Probe konfigurerad? |
+|---|---|---|
+| **api** | `/healthz` + `/readyz` (pingar Redis) | ✅ liveness + readiness |
+| **worker** | `/metrics` (:8000, sedan idag) | ❌ ännu ingen (nästa steg: liveness) |
+| **ui** | — | ❌ |
+
+Skillnad **endpoint vs probe:** endpointen är en dörr tjänsten *exponerar*; proben är en
+kontroll *i Kubernetes* som knackar på den och agerar. Workern fick en endpoint idag — det
+är det som nu **gör en probe möjlig**. För workern är **liveness** det intressanta (fånga
+en hängd loop); readiness spelar mindre roll eftersom ingen skickar trafik in till den.
+
+### Ingen lagring (PVC) — allt är flyktigt
+
+Varken Prometheus mätdata eller Grafanas UI-byggda dashboards har PVC → de **försvinner
+när poden byts ut** (`minikube stop/start`, `rollout restart`). Datakällan överlever dock
+alltid — den är *kod* i ConfigMap:en. Beständighet (PVC och/eller dashboards-som-kod,
+dvs. provisionera dashboard-JSON via ConfigMap precis som datakällan) är parkerat.
+
+### Azure-parallellen
+
+Du har byggt för hand exakt det som **Azure Managed Prometheus + Azure Managed Grafana**
+kör under huven — samma två open source-verktyg. Skillnaden: Azure = *managed* (du ser
+bara portalen) och App-Insights-stilen *push*; här = *self-hosted* + *pull*, så du ser
+hela maskineriet. (PromQL ↔ KQL; Grafana ↔ Azure Workbooks/Dashboards.) Du har alltså
+lärt dig *grunden* som managed-tjänsterna vilar på.
+
+---
+
+## 12. Hemligheter och konfiguration
 
 - **Gemini-nyckeln** ligger i en Kubernetes-**Secret** (`presentation-secrets`),
   skapad från `.env`:
@@ -491,7 +662,7 @@ resultat som `apply`, men nu paketerat.
 
 ---
 
-## 12. Vad varje stage lärde oss
+## 13. Vad varje stage lärde oss
 
 Speglar [`mvp-plan.md`](mvp-plan.md). Alla stegen nedan är **klara**.
 
@@ -513,10 +684,14 @@ Speglar [`mvp-plan.md`](mvp-plan.md). Alla stegen nedan är **klara**.
   manifesten till ett chart. Chart/values/release, mallhål (`{{ .Values… }}`),
   och `install`/`upgrade`/`rollback`/`uninstall` som *en* enhet. Varför det är
   värt besväret (och när det *inte* är det): se [avsnitt 10](#10-helm-paketera-manifesten-och-varför).
+- **Stage 6 — Observability:** probes (liveness/readiness), metrics (pull, counter vs
+  gauge, egen HTTP-server i workern), Prometheus (scrape + `up`) och Grafana
+  (provisionerad datakälla, `access: proxy`). Self-hosted motsvarighet till Azure
+  Managed Prometheus/Grafana. Detaljer: se [avsnitt 11](#11-observability-mäta-klustret-prometheus--grafana).
 
 ---
 
-## 13. Begrepp och kommandon (fusklapp)
+## 14. Begrepp och kommandon (fusklapp)
 
 Kommandon som rör **infra** (podman, kubectl, minikube) kör du själv i din egen
 terminal — det är så du lär dig.
@@ -560,7 +735,7 @@ page application. *CORS* = browserns regel för korsande origins.
 
 ---
 
-## 14. Kända begränsningar och nästa steg
+## 15. Kända begränsningar och nästa steg
 
 **Begränsningar just nu (medvetna, för enkelhetens skull):**
 - **Redis ligger i minnet** (ingen PVC). Byts redis-podden ut försvinner kön och
@@ -574,13 +749,13 @@ page application. *CORS* = browserns regel för korsande origins.
 - **Beständig Redis (PVC)** — så kö/rapporter överlever en pod-omstart.
 - **Hemligheter på riktigt** — Sealed Secrets eller External Secrets.
 - ~~**Helm** — paketera YAML:en till ett återanvändbart chart.~~ ✅ **Klart** — se [avsnitt 10](#10-helm-paketera-manifesten-och-varför).
-- **Observability** — health/readiness-probes, sedan loggar/metrics.
+- ~~**Observability** — probes, metrics, Prometheus, Grafana.~~ ✅ **Klart** — se [avsnitt 11](#11-observability-mäta-klustret-prometheus--grafana). Kvar: probes på **worker** (liveness) och **ui** (api har redan båda), samt beständighet (PVC) för Prometheus/Grafana + dashboards-som-kod.
 - **GitOps** — Argo CD / Flux: klustret synkar sig självt från repot.
 
 Parkerade produktidéer (inte MVP) finns i [`phase-2-ideas.md`](phase-2-ideas.md).
 
 ---
 
-*Det här dokumentet beskriver läget när Stage 5 (inkl. runtime-konfig) är klart.
-Håll det uppdaterat när nya stage blir klara — samma princip som för
-`CLAUDE.md` och `mvp-plan.md`.*
+*Det här dokumentet beskriver läget när Stage 6:s observability-spår är klart
+(Prometheus + Grafana). Håll det uppdaterat när vi lär oss eller bygger något nytt —
+samma princip som för `CLAUDE.md` och `mvp-plan.md` (se regel 9 i `CLAUDE.md`).*
