@@ -94,7 +94,8 @@ manual steps.
 
 ## Stage 3 — Kubernetes, locally ✅ Done
 
-> Multi-node **minikube** (`minikube start --nodes 3`, kvm2 driver) with the
+> Multi-node **minikube** (`minikube start --nodes 3`, later cut to 2 nodes to save
+> RAM; kvm2 driver) with the
 > **ingress** addon. Hand-written manifests in `k8s/`. The Gemini key lives in a
 > Secret created out-of-band (`kubectl create secret generic
 > presentation-secrets --from-env-file=.env`), never in git. Reached via
@@ -213,8 +214,10 @@ Add these only when the earlier stages are solid. Pick one at a time:
   the Gemini key stays out of the chart (out-of-band Secret). The hand-written
   `k8s/` manifests are kept as a reference to compare against. See `CLAUDE.md`
   for the full detail.
-- **Secrets management** — stop committing even encrypted secrets; use sealed
-  secrets or an external store.
+- **Secrets management ✅ Done** — Sealed Secrets: the Gemini key is committed
+  *encrypted* in `k8s/sealed-secret.yaml`, and only the controller in the cluster can
+  unlock it into the normal Secret `presentation-secrets`. Verified: the Secret was
+  recreated within 5s of being deleted. Later option in the cloud: External Secrets.
 - **Observability** — build this up in small steps, one at a time:
   1. **Health & readiness probes ✅ Done** — the API exposes `/healthz`
      (liveness → restart if the process stops answering) and `/readyz`
@@ -307,8 +310,8 @@ Add these only when the earlier stages are solid. Pick one at a time:
   `chart/templates/redis.yaml`. Uses storage class `csi-hostpath-sc` (chart value
   `redis.storageClass`) because minikube's default provisioner doesn't support
   multi-node clusters; needs `minikube addons enable csi-hostpath-driver`. Verified: a
-  test key survived deleting the Redis pod twice. Follow-up, coded but not yet
-  verified in-cluster: jobs expire after 7 days (TTL set in `api/Program.cs`).
+  test key survived deleting the Redis pod twice. Follow-up ✅ Done:
+  jobs expire after 7 days (TTL set in `api/Program.cs`), verified with `redis-cli TTL`.
 - **GitOps** — Argo CD or Flux: the cluster syncs itself from this repo.
 - **Managed cluster** — move from local k3d to a cheap managed cluster to see the
   real thing.

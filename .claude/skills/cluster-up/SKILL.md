@@ -14,10 +14,10 @@ Show the owner these steps, in order:
 
 1. Start (or resume) the cluster:
    ```bash
-   minikube start           # resumes the existing 3-node profile
-   # first time only: minikube start --nodes 3 --driver kvm2
+   minikube start           # resumes the existing 2-node profile
+   # first time only: minikube start --nodes 2 --driver kvm2
    ```
-2. Check all 3 nodes are Ready:
+2. Check both nodes are Ready:
    ```bash
    kubectl get nodes
    ```
@@ -34,7 +34,14 @@ Show the owner these steps, in order:
    ```
 5. Only if the cluster was deleted (not just stopped), re-create the Secret and apply:
    ```bash
-   kubectl create secret generic presentation-secrets --from-env-file=.env
+   # Sealed Secrets controller (unlocks k8s/sealed-secret.yaml inside the cluster)
+   helm repo add sealed-secrets https://bitnami.github.io/sealed-secrets
+   helm install sealed-secrets sealed-secrets/sealed-secrets -n kube-system \
+     --set-string fullnameOverride=sealed-secrets-controller
+   kubectl rollout status deployment/sealed-secrets-controller -n kube-system
+   # A new cluster has a new private key, so the old file can't be opened: re-seal from .env
+   kubectl create secret generic presentation-secrets --from-env-file=.env \
+     --dry-run=client -o yaml | kubeseal -o yaml > k8s/sealed-secret.yaml
    kubectl apply -f k8s/
    ```
    After a plain `minikube stop`, the objects are still there — skip this.

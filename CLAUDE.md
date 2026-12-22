@@ -47,6 +47,8 @@ just end up with working code.
   tagged both `:latest` and the commit `:<sha>`.
 - **Stage 3 (Kubernetes, locally)** — done. Multi-node **minikube** cluster
   (`minikube start --nodes 3`, kvm2 driver) with the **ingress** addon enabled.
+  **Now 2 nodes** (`minikube`, `minikube-m02`): `m03` was drained and deleted to free
+  ~2 GB RAM on the laptop. Don't delete `m02`: the Redis disk lives there.
   Hand-written manifests in `k8s/`: `configmap.yaml` (`GEMINI_MODEL`,
   `GEMINI_TIMEOUT_S`), `deployment.yaml` (runs `ghcr.io/codingcalm/presentation:latest`,
   1 replica, env from the ConfigMap + Secret), `service.yaml` (ClusterIP on 7860),
@@ -201,8 +203,14 @@ just end up with working code.
     deleting the Redis pod twice. Gotcha: switching an existing Deployment to
     `Recreate` made `helm upgrade` fail (`rollingUpdate: Forbidden`); fixed by
     deleting the Deployment and upgrading again. Prometheus/Grafana still have no PVC.
-    **Job TTL (coded, not yet verified in-cluster):** `api/Program.cs` expires each
+    **Job TTL — done, verified in-cluster:** `api/Program.cs` expires each
     job's keys 7 days after upload; the worker's `HSET` keeps the TTL.
+  - **Sealed Secrets — done.** The Gemini key is now in git *encrypted*, in
+    `k8s/sealed-secret.yaml`; the controller (own Helm release `sealed-secrets` in
+    `kube-system`, named `sealed-secrets-controller`) unlocks it into the Secret
+    `presentation-secrets`. The worker and the chart are unchanged, and the file is
+    not part of the chart. Verified: a deleted Secret was recreated within 5s. Keep
+    `.env`: a new cluster has a new private key, so the file must be re-sealed.
   - **Helm — done.** The hand-written `k8s/` manifests are now also packaged as a
     Helm chart in `chart/` (one release installs the whole app). Kept deliberately
     simple ("enkelt först"): same per-service split as `k8s/`, Swedish comments

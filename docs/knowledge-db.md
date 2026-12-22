@@ -200,13 +200,19 @@ Tre sorters nycklar används (sett direkt i koden):
 | `job:<id>:audio` | **string** | råa ljud-bytes | raderas av workern när jobbet är klart, annars efter 7 dagar |
 
 **Livslängd (TTL):** API:t sätter en utgångstid på 7 dagar när jobbet skapas, och sedan
-raderar Redis nyckeln själv. Inget städjobb behövs. (Kodat, ännu ej testat i klustret.)
+raderar Redis nyckeln själv. Inget städjobb behövs.
 
 - **Varför i API:t och inte i workern?** Där *föds* jobbet. Då städas även jobb som
   misslyckas eller där workern dör halvvägs.
 - **`HSET` behåller TTL:n, `SET` nollställer den.** Workern uppdaterar hashen med `HSET`,
   så klockan tickar vidare. Hade den skrivit om nyckeln med `SET` hade tiden försvunnit.
 - **Gamla nycklar påverkas inte.** Jobb som skapades före ändringen har ingen TTL.
+
+**Testat live:** ett nytt jobb gav `TTL` = 604755 (7 dagar minus 45 s), ett gammalt gav `-1`.
+
+**Fälla: `latest` är det CI senast byggde, inte det du senast committade.** Första testet gav
+`-1` för att committen inte var pushad. Ordningen är: push → vänta på grön CI →
+`kubectl rollout restart`. Startar man om för tidigt hämtas den gamla imagen, utan felmeddelande.
 
 **Stateless vs stateful — därför skalas Redis inte som de andra.** API, worker och
 UI är *stateless*: de äger ingen egen data, så vilken replik som helst duger och du
@@ -288,8 +294,24 @@ Helm). Objekten och *varför* de finns:
   *namn* (`redis`, `presentation-api`) i stället för hårdkodade IP:n. Det är
   därför `REDIS_URL=redis://redis:6379` fungerar.
 
-Klustret är en **minikube** med **tre noder** (kvm2-drivrutin), så vi ser hur
-poddar schemaläggs över flera noder.
+Klustret är en **minikube** med **två noder** (kvm2-drivrutin), så vi ser hur
+poddar schemaläggs över flera noder. (Från början tre, se nedan.)
+
+**Noderna kostar minne, inte poddarna.** Mätt med `kubectl top pods -A` (kräver
+`minikube addons enable metrics-server`): appen tog ~185 MB och alla poddar ihop ~850 MB,
+men de tre virtuella maskinerna tog 5,8 GB. Därför tog vi bort en nod, vilket frigjorde ~2 GB.
+
+**Ta bort en nod säkert:**
+```bash
+kubectl get pods -A -o wide                    # vad ligger på noden? någon disk?
+kubectl drain <nod> --ignore-daemonsets --delete-emptydir-data
+minikube node delete m03
+```
+- **cordon** = inga nya poddar hit. **drain** = cordon + stäng ner poddarna, så att de startas
+  på andra noder. DaemonSet-poddar hör till noden och följer med den när den tas bort.
+- **Kolla diskarna först.** Redis disk ligger lokalt på `minikube-m02`. Tas den noden bort
+  försvinner datan.
+- **Poddar flyttar inte tillbaka själva.** Kubernetes väljer nod bara när en podd *skapas*.
 
 **Deklarativt, inte imperativt:** `kubectl apply -f k8s/` *skickar* önskat läge
 till klustret. Att ändra en YAML-fil på disk gör ingenting förrän du applar.
@@ -699,21 +721,52 @@ lärt dig *grunden* som managed-tjänsterna vilar på.
 ## 12. Hemligheter och konfiguration
 
 - **Gemini-nyckeln** ligger i en Kubernetes-**Secret** (`presentation-secrets`),
-  skapad från `.env`:
-  ```bash
-  kubectl create secret generic presentation-secrets --from-env-file=.env
-  ```
-  Nyckeln hamnar **aldrig i git** (`.env` är `.gitignore`:ad). Den injiceras i
+  som klustret skapar från den krypterade filen `k8s/sealed-secret.yaml` (se nedan).
+  Nyckeln hamnar **aldrig i klartext i git** (`.env` är `.gitignore`:ad). Den injiceras i
   worker-podden som miljövariabeln `GEMINI_API_KEY`.
 - **Icke-hemlig konfig** ligger i en **ConfigMap** (`presentation-config`) och
   injiceras som env i berörda poddar.
 - **Bra att veta:** en Kubernetes-"Secret" är bara base64 i vila + skyddad av
   behörigheter (RBAC). Inne i podden syns `GEMINI_API_KEY` som vanlig klartext i
-  `env`. Verklig hemlighetshantering (Sealed Secrets / External Secrets) är en
-  kandidat till en senare stage.
+  `env`. Sealed Secrets skyddar hemligheten *i git*, inte inne i klustret.
 - **Varför `rollout restart` ibland behövs:** env-variabler (från ConfigMap/
   Secret) läses bara när podden startar. Ändrar du bara värdet måste podden
   startas om för att plocka upp det.
+
+### Sealed Secrets: hemligheten krypterad i git
+
+**Problemet:** allt utom nyckeln gick att återskapa från repot. En vanlig Secret kan inte
+ligga i git, för base64 är *kodning*, inte kryptering — vem som helst kan läsa den.
+
+**Lösningen är en brevlåda:** alla kan lägga i brev (kryptera med den publika nyckeln), men
+bara klustret kan öppna den (med den privata nyckeln, som aldrig lämnar klustret).
+
+```
+.env → kubeseal krypterar → k8s/sealed-secret.yaml (git) → controllern låser upp → Secret → workern
+```
+
+- **controllern** körs i `kube-system` och är en egen Helm-release.
+- **`kubeseal`** är kommandot på datorn som krypterar.
+
+**Byta nyckel:** ändra `.env` och kör sedan:
+```bash
+kubectl create secret generic presentation-secrets --from-env-file=.env \
+  --dry-run=client -o yaml | kubeseal -o yaml > k8s/sealed-secret.yaml
+kubectl apply -f k8s/sealed-secret.yaml
+kubectl rollout restart deployment/presentation-worker   # env läses bara vid start
+```
+
+**Testat live:** vi raderade `presentation-secrets`, och controllern återskapade den inom 5 s.
+(Ett Gemini-anrop med den återskapade nyckeln gav 503, överbelastad modell, så en färdig
+rapport återstår att se.)
+
+**Fällor:**
+- **Behåll `.env`.** `minikube delete` tar bort den privata nyckeln. Då går filen i git inte
+  att öppna, och man får kryptera om.
+- **En Secret som redan finns** skrivs inte över förrän den fått annoteringen
+  `sealedsecrets.bitnami.com/managed=true`.
+- **Namn och namespace är inbakade** i krypteringen. Byter man något av dem måste man kryptera om.
+- **Raderas SealedSecret-objektet försvinner även Secreten**, eftersom den ägs av det.
 
 ---
 
@@ -801,7 +854,7 @@ page application. *CORS* = browserns regel för korsande origins.
 
 **Kandidater till Stage 6 (en sak i taget, när du vill):**
 - ~~**Beständig Redis (PVC)** — så kö/rapporter överlever att podden byts ut.~~ ✅ **Klart** — se [avsnitt 5](#5-redis-kön-och-datamodellen).
-- **Hemligheter på riktigt** — Sealed Secrets eller External Secrets.
+- ~~**Hemligheter på riktigt** — Sealed Secrets.~~ ✅ **Klart** — se [avsnitt 12](#12-hemligheter-och-konfiguration).
 - ~~**Helm** — paketera YAML:en till ett återanvändbart chart.~~ ✅ **Klart** — se [avsnitt 10](#10-helm-paketera-manifesten-och-varför).
 - ~~**Observability** — probes, metrics, Prometheus, Grafana.~~ ✅ **Klart** — se [avsnitt 11](#11-observability-mäta-klustret-prometheus--grafana). Kvar: beständighet (PVC) för Prometheus/Grafana + dashboards-som-kod.
 - **GitOps** — Argo CD / Flux: klustret synkar sig självt från repot.
