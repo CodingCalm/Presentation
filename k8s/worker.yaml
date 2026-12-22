@@ -1,8 +1,11 @@
 # Python-workern: pollar Redis-kön och kör Gemini-analysen.
-# Ingen Service – workern tar inte emot några anrop, den bara hämtar jobb ur kön.
+# Jobb kommer INTE in hit via nätet – workern hämtar dem själv ur Redis-kön.
+# Servicen längst ner finns BARA för att Prometheus ska kunna skrapa workerns
+# /metrics (:8000); ingen vanlig trafik routas hit.
 # Detta är tjänsten att skala oberoende: 'kubectl scale deployment presentation-worker
 # --replicas=3' ger tre workers som delar på kön (RPOP är atomärt, så varje jobb
-# går till exakt en worker).
+# går till exakt en worker). OBS: med flera repliker skrapar Servicen bara en
+# slumpvis pod – då behövs Kubernetes service discovery (parkerat, se docs).
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -21,6 +24,8 @@ spec:
         - name: worker
           image: ghcr.io/codingcalm/presentation-worker:latest   # byggs av CI (steg C, del 2)
           imagePullPolicy: Always          # hämta alltid senaste :latest från ghcr (väg B)
+          ports:
+            - containerPort: 8000          # dokumenterar metrics-porten (koden: start_http_server(8000))
           envFrom:
             - configMapRef:
                 name: presentation-config    # GEMINI_MODEL, GEMINI_TIMEOUT_S, REDIS_URL
@@ -30,3 +35,16 @@ spec:
                 secretKeyRef:
                   name: presentation-secrets
                   key: GEMINI_API_KEY
+---
+# Service enbart för metrics-skrapning. Ger workern ett stabilt DNS-namn
+# ('presentation-worker') så Prometheus slipper peta på flyktiga pod-IP:n.
+apiVersion: v1
+kind: Service
+metadata:
+  name: presentation-worker                # <-- blir värdnamnet 'presentation-worker' i klustret
+spec:
+  selector:
+    app: presentation-worker               # skickar trafik till worker-podden
+  ports:
+    - port: 8000
+      targetPort: 8000                      # porten podden faktiskt lyssnar på (start_http_server)

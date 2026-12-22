@@ -141,11 +141,21 @@ just end up with working code.
     /metrics`. **Worker still TODO:** it has no HTTP server, so it needs a small one
     (`prometheus_client.start_http_server`) exposing our own counters
     (`jobs_processed_total`, `jobs_failed_total`, queue-depth gauge).
-  - **Observability → step 3, Prometheus — NEXT (planned next session).** Decided:
-    hand-write `k8s/monitoring/prometheus.yaml` (ConfigMap `prometheus.yml` with a
-    static scrape target `presentation-api:8080`, a `prom/prometheus` Deployment, a
-    Service), reach the UI via `kubectl port-forward`, confirm the API target is
-    `UP`. Then step 4 is Grafana. Full plan in
+  - **Observability → step 3, Prometheus — done.** Hand-wrote one file,
+    `k8s/monitoring/prometheus.yaml` (new `k8s/monitoring/` folder, kept separate
+    from the app `k8s/`/chart — monitoring is its own concern): a ConfigMap holding
+    `prometheus.yml` with ONE static scrape target `presentation-api:8080` (Service
+    DNS, like how the app finds `redis`; no k8s service discovery/RBAC yet), a
+    `prom/prometheus` Deployment mounting that config at `/etc/prometheus`, and a
+    Service (:9090). No Ingress and no PVC (metrics in memory) on purpose. Deployed
+    with `kubectl apply -f k8s/monitoring/prometheus.yaml`; reached the Prometheus
+    UI via `kubectl port-forward deployment/prometheus 9091:9090` (local 9090 was
+    busy — the left port is just the laptop side, the right is the pod's). Verified:
+    Status → Targets shows `presentation-api`, and the query
+    `up{job="presentation-api"}` returns `1`. **Deliberately NOT in Helm** (same
+    "understand it hand-written first" habit as `k8s/`; the real-world path later is
+    the `kube-prometheus-stack` chart / Prometheus Operator with `ServiceMonitor`
+    objects — parked). Next: step 4, Grafana. Full plan in
     [docs/mvp-plan.md](docs/mvp-plan.md) (Stage 6 → Observability).
   - **Helm — done.** The hand-written `k8s/` manifests are now also packaged as a
     Helm chart in `chart/` (one release installs the whole app). Kept deliberately

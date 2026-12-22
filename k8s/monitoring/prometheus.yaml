@@ -1,0 +1,58 @@
+# Prometheus: samlar in (scrapar) /metrics från våra tjänster och lagrar dem.
+# Tre objekt: ConfigMap (Prometheus egen konfig) + Deployment (kör Prometheus)
+# + Service (nå den inne i klustret). Medvetet enkelt: ETT statiskt scrape-mål
+# (presentation-api) via Service-DNS, ingen service discovery/RBAC än.
+# OBS: ingen lagring (PVC) – mätdata ligger i minnet. Startar poden om, nollställs.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prometheus-config          # Deployment monterar denna som Prometheus konfigfil
+data:
+  prometheus.yml: |                # hela Prometheus-konfigen, som en fil
+    global:
+      scrape_interval: 15s         # hur ofta Prometheus hämtar /metrics
+    scrape_configs:
+      - job_name: presentation-api            # etikett för den här måltavlan
+        static_configs:
+          - targets: ['presentation-api:8080'] # Service-namn:port, precis som appen hittar 'redis'
+      - job_name: presentation-worker         # andra målet: workerns metrics-server
+        static_configs:
+          - targets: ['presentation-worker:8000'] # fungerar så länge workern kör 1 replica (se docs)
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: prometheus
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: prometheus
+  template:
+    metadata:
+      labels:
+        app: prometheus
+    spec:
+      containers:
+        - name: prometheus
+          image: prom/prometheus            # officiella Prometheus-imagen (Docker Hub)
+          ports:
+            - containerPort: 9090           # Prometheus webb-UI + API
+          volumeMounts:
+            - name: config
+              mountPath: /etc/prometheus    # hit läser Prometheus sin prometheus.yml
+      volumes:
+        - name: config
+          configMap:
+            name: prometheus-config         # kopplar ConfigMap:en ovan som en "mapp" med filer
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: prometheus
+spec:
+  selector:
+    app: prometheus                         # skickar trafik till Prometheus-poden
+  ports:
+    - port: 9090
+      targetPort: 9090

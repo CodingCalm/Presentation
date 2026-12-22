@@ -243,8 +243,8 @@ Add these only when the earlier stages are solid. Pick one at a time:
        one via `prometheus_client` (`start_http_server`), exposing OUR OWN metrics:
        `jobs_processed_total`, `jobs_failed_total`, a queue-depth gauge. (Bonus: that
        HTTP server is also what a future worker readiness probe would use.)
-  3. **Prometheus — NEXT (planned 2026-12-22)** — deploy into the cluster and scrape
-     the `/metrics` endpoints. **Decided approach:** hand-write it first (same
+  3. **Prometheus ✅ Done** — deploy into the cluster and scrape
+     the `/metrics` endpoints. **Approach taken:** hand-wrote it first (same
      "understand it before Helm" habit as `k8s/`), as ONE new file
      `k8s/monitoring/prometheus.yaml` holding three objects:
      (a) a **ConfigMap** with a minimal `prometheus.yml` whose scrape config points
@@ -256,7 +256,16 @@ Add these only when the earlier stages are solid. Pick one at a time:
      run a first PromQL query. Kept separate from the app chart/`k8s/` because
      monitoring is its own concern. The worker is added as a second scrape target
      once its `/metrics` exists.
-  4. **Grafana** — deploy Grafana (likely `k8s/monitoring/grafana.yaml`), add
+     **Done (2026-12-22):** one file `k8s/monitoring/prometheus.yaml` (ConfigMap +
+     `prom/prometheus` Deployment mounting it at `/etc/prometheus` + Service :9090),
+     no Ingress and no PVC (metrics in memory) on purpose. `kubectl apply` →
+     reached the UI via `kubectl port-forward deployment/prometheus 9091:9090`
+     (local 9090 was busy; the left port is just the laptop side). Status → Targets
+     shows `presentation-api`, and `up{job="presentation-api"}` returns `1`.
+     **Deliberately NOT in Helm** (same "understand it hand-written first" habit;
+     the real-world path later is the `kube-prometheus-stack` chart / Prometheus
+     Operator with `ServiceMonitor` objects — parked as its own future step).
+  4. **Grafana — NEXT** — deploy Grafana (likely `k8s/monitoring/grafana.yaml`), add
      Prometheus as a data source, build a first panel/dashboard. This is the actual
      goal of the observability track.
 
