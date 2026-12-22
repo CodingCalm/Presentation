@@ -179,7 +179,7 @@ webbläsaren: en för att hämta själva sidan, en för att prata med API:t.
 
 ### Redis (`redis:7`, standardimage)
 - Kön (`jobs`-listan) **och** mellanlager för jobbens status/rapport.
-- Ligger **i minnet** (ingen disk/PVC ännu) — se [avsnitt 15](#15-kända-begränsningar-och-nästa-steg).
+- Jobbar i minnet men sparar till disk via en **PVC** — se [avsnitt 5](#5-redis-kön-och-datamodellen).
 
 ### Worker — `worker/` (Python)
 - Pollar kön med `RPOP` (inte blockerande `BRPOP` — det timeout:ar mot rootless
@@ -196,14 +196,17 @@ Tre sorters nycklar används (sett direkt i koden):
 | Nyckel | Typ | Vad | Livslängd |
 |---|---|---|---|
 | `jobs` | **list** | kön. API:t `LPUSH`, workern `RPOP` → FIFO | id:t tas bort när workern plockar det |
-| `job:<id>` | **hash** | `status` (`queued`→`working`→`done`/`error`), `filename`, `report` (JSON), ev. `error` | **ingen utgångstid** — ligger kvar |
-| `job:<id>:audio` | **string** | råa ljud-bytes | raderas av workern när jobbet är klart |
+| `job:<id>` | **hash** | `status` (`queued`→`working`→`done`/`error`), `filename`, `report` (JSON), ev. `error` | 7 dagar från uppladdningen |
+| `job:<id>:audio` | **string** | råa ljud-bytes | raderas av workern när jobbet är klart, annars efter 7 dagar |
 
-**Viktigt om livslängd:** appen sätter ingen TTL, så `job:<id>`-hasharna ligger
-kvar "för alltid" — men eftersom Redis saknar disk betyder det i praktiken
-*tills redis-podden byts ut* (omschemaläggs, `rollout restart`, `minikube
-delete`). Då försvinner allt. Hasharna växer dessutom på hög med tiden; ett
-vanligt grepp senare är att sätta `EXPIRE job:<id> 86400` (självdö efter 24 h).
+**Livslängd (TTL):** API:t sätter en utgångstid på 7 dagar när jobbet skapas, och sedan
+raderar Redis nyckeln själv. Inget städjobb behövs. (Kodat, ännu ej testat i klustret.)
+
+- **Varför i API:t och inte i workern?** Där *föds* jobbet. Då städas även jobb som
+  misslyckas eller där workern dör halvvägs.
+- **`HSET` behåller TTL:n, `SET` nollställer den.** Workern uppdaterar hashen med `HSET`,
+  så klockan tickar vidare. Hade den skrivit om nyckeln med `SET` hade tiden försvunnit.
+- **Gamla nycklar påverkas inte.** Jobb som skapades före ändringen har ingen TTL.
 
 **Stateless vs stateful — därför skalas Redis inte som de andra.** API, worker och
 UI är *stateless*: de äger ingen egen data, så vilken replik som helst duger och du
@@ -216,13 +219,45 @@ ha flera Redis krävs replikering/kluster via en `StatefulSet` (stabil identitet
 per pod), inte en vanlig Deployment — en helt egen värld, långt bortom den här appens
 behov.
 
+### Beständig lagring: PVC
+
+En containers filsystem dör med containern. Data som ska överleva måste ligga utanför:
+
+- **PVC** (PersistentVolumeClaim) — *beställningen*: "jag behöver 1 Gi".
+- **PV** (PersistentVolume) — *disken* som klustret skapar för att uppfylla den.
+- **StorageClass** — *vilken sorts* disk, och vem som skapar den.
+
+Podden monterar PVC:n på `/data`. Byts podden ut kopplas samma disk till den nya.
+
+Tre val och varför:
+
+- **`--appendonly yes` (AOF):** en disk hjälper bara om Redis skriver till den. AOF loggar
+  varje ändring, så vi förlorar högst någon sekund vid en krasch.
+- **`strategy: Recreate`:** en vanlig utrullning startar den nya podden *innan* den gamla
+  stoppas. Två Redis på samma disk kan förstöra datan, så här stoppas den gamla först.
+- **`storageClassName: csi-hostpath-sc`:** minikubes standardlagring stöder inte
+  flernodskluster. Vi använder tillägget `csi-hostpath-driver` i stället.
+
+**Testat live:** vi sparade en nyckel med `redis-cli SET`, raderade podden två gånger och
+läste tillbaka värdet. Nytt poddnamn varje gång, samma nod (`minikube-m02`), datan kvar.
+Jämför med UI-testet i [avsnitt 11](#11-observability-mäta-klustret-prometheus--grafana):
+där *skulle* ändringen försvinna, eftersom den låg i containerns eget filsystem.
+
+**Fälla: `rollingUpdate: Forbidden` vid `helm upgrade`.** Byter man en befintlig Deployment
+till `Recreate` kan det ta stopp. Kubernetes fyllde från början själv i inställningar under
+`rollingUpdate`, och Helm rör inte fält som Helm inte har satt. Lösning:
+`kubectl delete deployment redis` och sedan `helm upgrade` igen (ger ett kort avbrott).
+
+**PVC är inte backup:** raderas PVC:n eller klustret försvinner datan. Ett jobb som workern
+redan plockat med `RPOP` när *workern* dör räddas inte heller, det är ju borta ur kön.
+
 Titta själv (infra, kör i egen terminal):
 ```bash
 kubectl exec -it deploy/redis -- redis-cli
 #   KEYS *            alla nycklar
 #   LRANGE jobs 0 -1  vad som ligger i kön
 #   HGETALL job:<id>  status + rapport för ett jobb
-#   TTL job:<id>      -1 = ingen utgångstid
+#   TTL job:<id>      sekunder kvar (-1 = ingen utgångstid, -2 = nyckeln finns inte)
 ```
 
 ---
@@ -616,13 +651,33 @@ Utan probe vet k8s bara "körs processen?" — den missar *hängd men levande* o
 | Tjänst | Endpoint att proba | Probe konfigurerad? |
 |---|---|---|
 | **api** | `/healthz` + `/readyz` (pingar Redis) | ✅ liveness + readiness |
-| **worker** | `/metrics` (:8000, sedan idag) | ❌ ännu ingen (nästa steg: liveness) |
-| **ui** | — | ❌ |
+| **worker** | `/metrics` (:8000, sedan idag) | ❌ medvetet parkerad (en krasch startar om den ändå) |
+| **ui** | `/` (nginx, :80) | ✅ liveness + readiness |
 
 Skillnad **endpoint vs probe:** endpointen är en dörr tjänsten *exponerar*; proben är en
 kontroll *i Kubernetes* som knackar på den och agerar. Workern fick en endpoint idag — det
 är det som nu **gör en probe möjlig**. För workern är **liveness** det intressanta (fånga
 en hängd loop); readiness spelar mindre roll eftersom ingen skickar trafik in till den.
+
+**UI:ts probes — två saker att minnas:**
+
+- **Proba bara dig själv.** UI-proben frågar nginx, inte API:t. Annars skulle ett API-fel
+  även ta ner UI:t (och en liveness-probe skulle starta om en frisk nginx i onödan).
+- **SPA-fallbacken döljer 404.** `try_files ... /index.html` gör att nginx svarar `200` på
+  *vilken* okänd sökväg som helst. En probe mot ett påhittat `/healthz` ser alltså grön ut
+  utan att någon sådan endpoint finns. Därför probar vi ärligt `/`.
+
+**Testat live:** vi raderade `index.html` inne i podden (`kubectl exec ... -- rm`).
+
+| Poddens ålder | Vad som syntes | Varför |
+|---|---|---|
+| 101 s | `0/1 Running`, 0 omstarter | readiness gav upp (3 missar × 5 s) → ingen trafik |
+| 111 s | `RESTARTS 1` | liveness gav upp (3 missar × 10 s) → omstart |
+| 111 s | `1/1 Running` | ny container från imagen → `index.html` tillbaka |
+
+Lärdom: omstarten byter **containern**, inte **podden** (samma poddnamn). Containerns
+filsystem återställs från imagen, så ändringar gjorda med `exec` försvinner. Det är därför
+en omstart botar just det här felet — ett fel *i imagen* hade kommit tillbaka varje gång.
 
 ### Ingen lagring (PVC) — allt är flyktigt
 
@@ -738,18 +793,17 @@ page application. *CORS* = browserns regel för korsande origins.
 ## 15. Kända begränsningar och nästa steg
 
 **Begränsningar just nu (medvetna, för enkelhetens skull):**
-- **Redis ligger i minnet** (ingen PVC). Byts redis-podden ut försvinner kön och
-  alla rapporter.
-- **Job-hasharna städas aldrig** (ingen TTL) → växer med tiden.
+- **Redis-disken har ingen backup.** Raderas PVC:n eller klustret försvinner allt.
+- **Rapporter försvinner efter 7 dagar** (TTL). Vill man spara dem längre behövs en databas.
 - **Hemligheten syns i klartext** inne i podden (vanlig k8s-Secret).
 - **UI-imagen byggs per push** men konfigureras per miljö (det löste
   runtime-konfigen).
 
 **Kandidater till Stage 6 (en sak i taget, när du vill):**
-- **Beständig Redis (PVC)** — så kö/rapporter överlever en pod-omstart.
+- ~~**Beständig Redis (PVC)** — så kö/rapporter överlever att podden byts ut.~~ ✅ **Klart** — se [avsnitt 5](#5-redis-kön-och-datamodellen).
 - **Hemligheter på riktigt** — Sealed Secrets eller External Secrets.
 - ~~**Helm** — paketera YAML:en till ett återanvändbart chart.~~ ✅ **Klart** — se [avsnitt 10](#10-helm-paketera-manifesten-och-varför).
-- ~~**Observability** — probes, metrics, Prometheus, Grafana.~~ ✅ **Klart** — se [avsnitt 11](#11-observability-mäta-klustret-prometheus--grafana). Kvar: probes på **worker** (liveness) och **ui** (api har redan båda), samt beständighet (PVC) för Prometheus/Grafana + dashboards-som-kod.
+- ~~**Observability** — probes, metrics, Prometheus, Grafana.~~ ✅ **Klart** — se [avsnitt 11](#11-observability-mäta-klustret-prometheus--grafana). Kvar: beständighet (PVC) för Prometheus/Grafana + dashboards-som-kod.
 - **GitOps** — Argo CD / Flux: klustret synkar sig självt från repot.
 
 Parkerade produktidéer (inte MVP) finns i [`phase-2-ideas.md`](phase-2-ideas.md).

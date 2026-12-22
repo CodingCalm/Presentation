@@ -38,6 +38,10 @@ var db = redis.GetDatabase();
 
 const string QueueKey = "jobs";  // must match worker.py's QUEUE_KEY
 
+// Hur länge ett jobb (ljud + status + rapport) får ligga kvar. Redis raderar det
+// sedan själv, så att disken inte fylls på för evigt.
+var jobTtl = TimeSpan.FromDays(7);
+
 // --- POST /jobs : take an upload, queue it, return a job id -----------------
 app.MapPost("/jobs", async (IFormFile file) =>
 {
@@ -52,12 +56,14 @@ app.MapPost("/jobs", async (IFormFile file) =>
 
     // Store the audio bytes, mark the job queued, then push the id onto the queue.
     // The order matters: everything the worker needs must exist BEFORE we push.
-    await db.StringSetAsync($"job:{id}:audio", audio);
+    await db.StringSetAsync($"job:{id}:audio", audio, jobTtl);
     await db.HashSetAsync($"job:{id}", new HashEntry[]
     {
         new("status", "queued"),
         new("filename", file.FileName),
     });
+    // Tiden räknas från uppladdningen. Workerns HSET på samma nyckel nollställer den inte.
+    await db.KeyExpireAsync($"job:{id}", jobTtl);
     await db.ListLeftPushAsync(QueueKey, id);
 
     return Results.Ok(new { id, status = "queued" });

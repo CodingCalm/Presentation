@@ -1,13 +1,32 @@
 # Redis: kön mellan API:t och workern. En Deployment (kör containern) + en Service
 # (gör den nåbar inne i klustret via namnet 'redis').
-# OBS: ingen lagring (PVC) – kön ligger i minnet. Startar Redis-poden om, töms kön.
-# Det räcker gott för det här stadiet; beständig lagring kan komma i Stage 6.
+# Data sparas på en PVC (egen "disk") monterad på /data, så kö och rapporter överlever
+# att podden byts ut.
+
+# PVC = en beställning: "jag behöver 1 Gi disk". Klustret skapar disken (en PV) och
+# kopplar ihop dem. Disken lever sitt eget liv, skilt från podden.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: redis-data
+spec:
+  # Minikubes standardlagring klarar inte flera noder. Den här klassen gör det
+  # (kräver: minikube addons enable csi-hostpath-driver).
+  storageClassName: csi-hostpath-sc
+  accessModes:
+    - ReadWriteOnce                      # får monteras av EN nod i taget
+  resources:
+    requests:
+      storage: 1Gi
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: redis
 spec:
-  replicas: 1
+  replicas: 1                            # aldrig fler: två Redis på samma disk förstör datan
+  strategy:
+    type: Recreate                       # stoppa gamla podden HELT innan den nya startar
   selector:
     matchLabels:
       app: redis
@@ -19,8 +38,18 @@ spec:
       containers:
         - name: redis
           image: redis:7                 # officiella Redis-imagen (hämtas från Docker Hub)
+          # AOF: skriv varje ändring till en logg på disk (synkas ~1 gång/s). Utan den
+          # sparar Redis bara en ögonblicksbild då och då.
+          args: ["--appendonly", "yes"]
           ports:
             - containerPort: 6379
+          volumeMounts:
+            - name: data
+              mountPath: /data           # här lägger Redis-imagen sina filer
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: redis-data        # kopplar podden till beställningen ovan
 ---
 apiVersion: v1
 kind: Service

@@ -24,6 +24,7 @@ Show the owner these steps, in order:
 3. Make sure ingress is on (idempotent — survives stop/start):
    ```bash
    minikube addons enable ingress
+   minikube addons enable csi-hostpath-driver   # storage for Redis (default one lacks multi-node support)
    ```
 4. The VM IP can change across restarts — check it and fix /etc/hosts if needed:
    ```bash

@@ -25,6 +25,12 @@ replicas:
   worker: 1
   ui: 1
 
+# Vilken sorts disk Redis får. Varierar per kluster: 'csi-hostpath-sc' är minikubes klass
+# som klarar flera noder (kräver: minikube addons enable csi-hostpath-driver).
+# I ett molnkluster byter du till molnets egen klass.
+redis:
+  storageClass: csi-hostpath-sc
+
 # Icke-hemlig konfig. Hamnar i ConfigMap:en 'presentation-config'. Byt per miljö.
 # (Gemini-NYCKELN är INTE här — den ligger kvar i en Secret som skapas utanför git.)
 config:

@@ -131,7 +131,12 @@ just end up with working code.
     unguarded `r.ping()`/`r.rpop()` in `worker/worker.py`). Note: `/readyz` times
     out rather than returning 503 when Redis is gone (StackExchange.Redis hangs on
     reconnect). Next steps + parked follow-ups in [docs/mvp-plan.md](docs/mvp-plan.md)
-    (Stage 6 → Observability). UI and worker have no probes yet.
+    (Stage 6 → Observability). **UI probes — done, verified in-cluster:**
+    liveness + readiness on `/` (:80) in `k8s/ui.yaml` + `chart/templates/ui.yaml`,
+    checking nginx only (not the API). Tested by deleting `index.html` in the pod:
+    `READY 0/1`, then a liveness restart ~10s later that healed it. The worker has no probe,
+    **parked on purpose** (crashes already restart it; a bad liveness probe could
+    kill a healthy job).
   - **Observability → step 2, metrics endpoints — done.** The API
     now serves Prometheus metrics on `/metrics` (:8080): added the
     `prometheus-net.AspNetCore` package to `api/Presentation.Api.csproj` and two
@@ -187,6 +192,17 @@ just end up with working code.
     (`minikube stop/start`); fix later via a PVC and/or dashboards-as-code (provision
     dashboard JSON via ConfigMap, same pattern as the data source). Neither Grafana
     nor Prometheus is in Helm (same "hand-written first" habit).
+  - **Persistent Redis (PVC) — done.** PVC
+    `redis-data` (1Gi) on `/data`, AOF on, `strategy: Recreate`, in `k8s/redis.yaml` +
+    `chart/templates/redis.yaml` (the chart keeps the PVC on `helm uninstall`).
+    Storage class `csi-hostpath-sc` (chart value `redis.storageClass`): needs
+    `minikube addons enable csi-hostpath-driver`, since minikube's default
+    provisioner doesn't support multi-node clusters. Verified: a test key survived
+    deleting the Redis pod twice. Gotcha: switching an existing Deployment to
+    `Recreate` made `helm upgrade` fail (`rollingUpdate: Forbidden`); fixed by
+    deleting the Deployment and upgrading again. Prometheus/Grafana still have no PVC.
+    **Job TTL (coded, not yet verified in-cluster):** `api/Program.cs` expires each
+    job's keys 7 days after upload; the worker's `HSET` keeps the TTL.
   - **Helm — done.** The hand-written `k8s/` manifests are now also packaged as a
     Helm chart in `chart/` (one release installs the whole app). Kept deliberately
     simple ("enkelt först"): same per-service split as `k8s/`, Swedish comments

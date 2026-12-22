@@ -228,6 +228,14 @@ Add these only when the earlier stages are solid. Pick one at a time:
      **worker crashes into `CrashLoopBackOff`** when Redis disappears (it assumes
      Redis is always there — `r.ping()` at startup and `r.rpop()` in the loop are
      unguarded). Open follow-ups parked below.
+     - **UI probes ✅ Done** — liveness + readiness
+       on `/` (:80) in `k8s/ui.yaml` and `chart/templates/ui.yaml`. They check nginx
+       only, never the API, so an API outage can't take the UI down too.
+       Verified by deleting `index.html` in the running pod: `READY 0/1`, then a
+       liveness restart ~10s later, then `1/1` again.
+     - **Worker probe: parked on purpose** — a crash already restarts the worker, we
+       have never seen it hang, and a badly tuned liveness probe could kill a healthy
+       job. If it is ever needed: a loop heartbeat, not `/metrics` (own thread).
   2. **Metrics endpoints** — expose `/metrics` in Prometheus text format.
      - **API ✅ Done** — added the `prometheus-net.AspNetCore` package and two
        lines in `Program.cs` (`app.UseHttpMetrics()` + `app.MapMetrics()`), so the
@@ -294,6 +302,13 @@ Add these only when the earlier stages are solid. Pick one at a time:
   dashboards-as-code (provision dashboard JSON via ConfigMap, like the data source).
   Also parked: scaling the worker past 1 replica needs Prometheus service discovery
   (replace the static `presentation-worker` target).
+- **Persistent Redis (PVC) ✅ Done** — a 1Gi PVC `redis-data` mounted at `/data`, AOF turned on
+  (`--appendonly yes`) and `strategy: Recreate`, in `k8s/redis.yaml` and
+  `chart/templates/redis.yaml`. Uses storage class `csi-hostpath-sc` (chart value
+  `redis.storageClass`) because minikube's default provisioner doesn't support
+  multi-node clusters; needs `minikube addons enable csi-hostpath-driver`. Verified: a
+  test key survived deleting the Redis pod twice. Follow-up, coded but not yet
+  verified in-cluster: jobs expire after 7 days (TTL set in `api/Program.cs`).
 - **GitOps** — Argo CD or Flux: the cluster syncs itself from this repo.
 - **Managed cluster** — move from local k3d to a cheap managed cluster to see the
   real thing.
