@@ -239,10 +239,19 @@ Add these only when the earlier stages are solid. Pick one at a time:
        rollout — no `kubectl rollout restart` needed). Verified in-cluster via
        `kubectl port-forward deployment/presentation-api 8080:8080` + `curl /metrics`
        (the only traffic so far is the probes themselves hitting `/healthz`/`/readyz`).
-     - **Worker — TODO** — the worker has no HTTP server today, so give it a small
-       one via `prometheus_client` (`start_http_server`), exposing OUR OWN metrics:
-       `jobs_processed_total`, `jobs_failed_total`, a queue-depth gauge. (Bonus: that
-       HTTP server is also what a future worker readiness probe would use.)
+     - **Worker ✅ Done** — the worker had no HTTP server, so we added
+       `prometheus-client` and `start_http_server(8000)` in a background thread
+       (`worker/worker.py`), exposing OUR OWN metrics: `jobs_processed_total`,
+       `jobs_failed_total` (incremented symmetrically in the loop) and a
+       `jobs_queue_depth` gauge (`LLEN jobs` each poll). The worker had **no
+       Service** (nothing calls into it) → added one in `k8s/worker.yaml` +
+       `chart/templates/worker.yaml` purely so Prometheus can reach
+       `presentation-worker:8000` by DNS, plus a 2nd static scrape target in
+       `prometheus.yaml`. Both targets verified `UP`. Caveat (in the file comments):
+       a ClusterIP Service load-balances, so a single static target is correct only
+       while the worker runs **1 replica** — scaling out is the trigger to move to
+       Kubernetes service discovery (parked). (Bonus: that HTTP server is also what a
+       future worker readiness probe would use.)
   3. **Prometheus ✅ Done** — deploy into the cluster and scrape
      the `/metrics` endpoints. **Approach taken:** hand-wrote it first (same
      "understand it before Helm" habit as `k8s/`), as ONE new file
@@ -265,13 +274,26 @@ Add these only when the earlier stages are solid. Pick one at a time:
      **Deliberately NOT in Helm** (same "understand it hand-written first" habit;
      the real-world path later is the `kube-prometheus-stack` chart / Prometheus
      Operator with `ServiceMonitor` objects — parked as its own future step).
-  4. **Grafana — NEXT** — deploy Grafana (likely `k8s/monitoring/grafana.yaml`), add
-     Prometheus as a data source, build a first panel/dashboard. This is the actual
-     goal of the observability track.
+  4. **Grafana ✅ Done** — hand-wrote `k8s/monitoring/grafana.yaml` (ConfigMap +
+     Deployment + Service), same shape as `prometheus.yaml`: no Ingress (reached via
+     `kubectl port-forward deployment/grafana 3000:3000`), no PVC. The Prometheus
+     data source is **provisioned as code** — a ConfigMap mounted at
+     `/etc/grafana/provisioning/datasources`, pointing at `http://prometheus:9090`
+     with `access: proxy` (the Grafana *server* queries Prometheus over cluster DNS,
+     not the browser). Login `admin`/`admin`; built a first panel on
+     `jobs_queue_depth` / `jobs_processed_total`. This is the goal of the
+     observability track — and it's exactly what **Azure Managed Prometheus + Azure
+     Managed Grafana** run under the hood (same tools; Azure = push/App-Insights +
+     managed, here = pull + self-hosted, so you see the machinery).
 
   Parked follow-ups from step 1: make `/readyz` fail fast (short Redis command
   timeout → real 503 instead of a probe timeout); decide the worker's story
   ("let it crash" + k8s restart, vs. catch Redis errors and retry).
+  Parked from step 4: **persistence** — no PVC means UI-built Grafana dashboards and
+  Prometheus data vanish on pod restart (`minikube stop/start`); add a PVC and/or
+  dashboards-as-code (provision dashboard JSON via ConfigMap, like the data source).
+  Also parked: scaling the worker past 1 replica needs Prometheus service discovery
+  (replace the static `presentation-worker` target).
 - **GitOps** — Argo CD or Flux: the cluster syncs itself from this repo.
 - **Managed cluster** — move from local k3d to a cheap managed cluster to see the
   real thing.

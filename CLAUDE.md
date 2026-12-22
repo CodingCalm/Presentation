@@ -128,7 +128,7 @@ just end up with working code.
     out rather than returning 503 when Redis is gone (StackExchange.Redis hangs on
     reconnect). Next steps + parked follow-ups in [docs/mvp-plan.md](docs/mvp-plan.md)
     (Stage 6 → Observability). UI and worker have no probes yet.
-  - **Observability → step 2, metrics endpoints — API done, worker TODO.** The API
+  - **Observability → step 2, metrics endpoints — done.** The API
     now serves Prometheus metrics on `/metrics` (:8080): added the
     `prometheus-net.AspNetCore` package to `api/Presentation.Api.csproj` and two
     lines in `api/Program.cs` (`app.UseHttpMetrics()` before the endpoints,
@@ -138,9 +138,18 @@ just end up with working code.
     tags every build `:latest` AND `:<sha>`; bumping `imageTag` forces a
     deterministic rollout, so no `kubectl rollout restart` and no reliance on the
     moving `:latest`). Verified in-cluster with `kubectl port-forward` + `curl
-    /metrics`. **Worker still TODO:** it has no HTTP server, so it needs a small one
-    (`prometheus_client.start_http_server`) exposing our own counters
-    (`jobs_processed_total`, `jobs_failed_total`, queue-depth gauge).
+    /metrics`. **Worker — done too:** it had no HTTP server, so we added
+    `prometheus-client` and `prometheus_client.start_http_server(8000)` in a
+    background thread (`worker/worker.py`), exposing our own metrics —
+    `jobs_processed_total`, `jobs_failed_total` (incremented symmetrically in the
+    loop) and a `jobs_queue_depth` gauge (set from `LLEN jobs` each poll). The worker
+    had **no Service** (nothing calls into it), so we added one in `k8s/worker.yaml` +
+    `chart/templates/worker.yaml` purely so Prometheus can reach
+    `presentation-worker:8000` by DNS, plus a second static scrape target in
+    `k8s/monitoring/prometheus.yaml`. Caveat baked into the comments: a ClusterIP
+    Service load-balances, so a single static target is correct only while the worker
+    runs **1 replica** — scaling it out is the trigger to move to Kubernetes service
+    discovery (parked). Verified both targets `UP` (`up{job=...}` = 1).
   - **Observability → step 3, Prometheus — done.** Hand-wrote one file,
     `k8s/monitoring/prometheus.yaml` (new `k8s/monitoring/` folder, kept separate
     from the app `k8s/`/chart — monitoring is its own concern): a ConfigMap holding
@@ -155,8 +164,25 @@ just end up with working code.
     `up{job="presentation-api"}` returns `1`. **Deliberately NOT in Helm** (same
     "understand it hand-written first" habit as `k8s/`; the real-world path later is
     the `kube-prometheus-stack` chart / Prometheus Operator with `ServiceMonitor`
-    objects — parked). Next: step 4, Grafana. Full plan in
+    objects — parked). Full plan in
     [docs/mvp-plan.md](docs/mvp-plan.md) (Stage 6 → Observability).
+  - **Observability → step 4, Grafana — done.** Hand-wrote
+    `k8s/monitoring/grafana.yaml` (ConfigMap + Deployment + Service), same shape as
+    `prometheus.yaml` — no Ingress (reached via `kubectl port-forward
+    deployment/grafana 3000:3000`), no PVC. The Prometheus **data source is
+    provisioned as code**: a ConfigMap mounted at
+    `/etc/grafana/provisioning/datasources`, pointing at `http://prometheus:9090`
+    with `access: proxy` (the Grafana *server*, not the browser, queries Prometheus
+    over cluster DNS — so the internal `prometheus` name resolves; browser→Grafana is
+    the port-forward tunnel). Login `admin`/`admin`. Built a first panel on
+    `jobs_queue_depth` / `jobs_processed_total`. Completes the observability track's
+    goal (Prometheus + Grafana, hand-wired to learn what Azure Managed Prometheus /
+    Managed Grafana do under the hood — same tools; Azure's are push/App-Insights-
+    style + managed, ours pull + self-hosted). **Parked:** persistence — without a
+    PVC, UI-built Grafana dashboards and Prometheus TSDB data are lost on pod restart
+    (`minikube stop/start`); fix later via a PVC and/or dashboards-as-code (provision
+    dashboard JSON via ConfigMap, same pattern as the data source). Neither Grafana
+    nor Prometheus is in Helm (same "hand-written first" habit).
   - **Helm — done.** The hand-written `k8s/` manifests are now also packaged as a
     Helm chart in `chart/` (one release installs the whole app). Kept deliberately
     simple ("enkelt först"): same per-service split as `k8s/`, Swedish comments

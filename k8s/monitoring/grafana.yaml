@@ -1,0 +1,56 @@
+# Grafana: visualiserar datan som Prometheus samlar in. Tre objekt:
+# ConfigMap (provisionerar datakällan) + Deployment (kör Grafana) + Service.
+# Precis som Prometheus: ingen Ingress (nås via port-forward) och ingen lagring
+# (PVC). OBS: utan lagring försvinner dashboards du bygger i UI:t om poden
+# startar om – datakällan nedan kommer dock alltid tillbaka (den är ju kod).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-datasources           # monteras in så Grafana hittar Prometheus vid start
+data:
+  datasource.yaml: |
+    apiVersion: 1
+    datasources:
+      - name: Prometheus              # namnet som syns i Grafana
+        type: prometheus
+        access: proxy                 # Grafana-servern frågar Prometheus (inte din webbläsare)
+        url: http://prometheus:9090   # Service-DNS i klustret – samma namn vi gav Prometheus
+        isDefault: true
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: grafana
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: grafana
+  template:
+    metadata:
+      labels:
+        app: grafana
+    spec:
+      containers:
+        - name: grafana
+          image: grafana/grafana              # officiella Grafana-imagen
+          ports:
+            - containerPort: 3000             # Grafanas webb-UI
+          volumeMounts:
+            - name: datasources
+              mountPath: /etc/grafana/provisioning/datasources  # hit läser Grafana datakällor vid start
+      volumes:
+        - name: datasources
+          configMap:
+            name: grafana-datasources
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: grafana
+spec:
+  selector:
+    app: grafana
+  ports:
+    - port: 3000
+      targetPort: 3000
