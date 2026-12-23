@@ -28,7 +28,7 @@ pullPolicy: Always
 replicas:
   api: 1
   worker: 1
-  ui: 2
+  ui: 1
 
 # Vilken sorts disk Redis får. Varierar per kluster: 'csi-hostpath-sc' är minikubes klass
 # som klarar flera noder (kräver: minikube addons enable csi-hostpath-driver).
