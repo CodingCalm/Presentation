@@ -1,20 +1,25 @@
 # values.yaml — ALLA värden som kan variera, samlade på ETT ställe.
-# Mallarna i templates/ har "hål" som {{ .Values.imageTag }} — Helm fyller i dem härifrån.
+# Mallarna i templates/ har "hål" som {{ .Values.replicas.api }} — Helm fyller i dem härifrån.
 # Byt miljö genom att ändra här, ELLER tillfälligt vid install:
-#   helm install ... --set imageTag=v1.2.3 --set replicas.worker=3
+#   helm install ... --set replicas.worker=3
 # (--set vinner över det som står i filen.)
 
-# Gemensam tagg för våra tre egna images. CI taggar varje bygge både :latest och :<sha>.
-# Väg B (ghcr): lämna 'latest'. Vill du pinna en exakt version: sätt t.ex. en commit-sha här.
-imageTag: latest
-
-# Våra tre egna images (UTAN tagg — taggen sätts av imageTag ovan).
+# Våra tre egna images, var och en med sin EGEN tagg (commitens SHA).
+# CI skriver in taggen här efter varje bygge. Argo CD ser då en ändring och rullar ut.
+# En per image, eftersom CI bara bygger det som ändrats.
+# Rör inte formatet: CI letar efter raden 'tag:' under respektive namn (build.yml, steg 7).
 images:
-  api: ghcr.io/codingcalm/presentation-api
-  worker: ghcr.io/codingcalm/presentation-worker
-  ui: ghcr.io/codingcalm/presentation-ui
+  api:
+    repository: ghcr.io/codingcalm/presentation-api
+    tag: "fef3f9a01d611c4fefc68e41ce57446eddadda63"
+  worker:
+    repository: ghcr.io/codingcalm/presentation-worker
+    tag: "07af7c3201171f5b9b0e7a950896177a0ffcf9c6"
+  ui:
+    repository: ghcr.io/codingcalm/presentation-ui
+    tag: "8582c73420cc601a54d44d97812a6dc59586974e"
 
-# Hämtstrategi för images. 'Always' = hämta alltid senaste :latest från ghcr (väg B).
+# Hämtstrategi för images. 'Always' = fråga alltid ghcr (väg B).
 # Bygger du lokalt och 'minikube image load'-ar (väg A): sätt 'IfNotPresent' istället.
 pullPolicy: Always
 

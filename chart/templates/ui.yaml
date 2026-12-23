@@ -18,7 +18,7 @@ spec:
     spec:
       containers:
         - name: ui
-          image: {{ .Values.images.ui }}:{{ .Values.imageTag }}
+          image: {{ .Values.images.ui.repository }}:{{ .Values.images.ui.tag }}
           imagePullPolicy: {{ .Values.pullPolicy }}
           ports:
             - containerPort: 80           # nginx lyssnar på 80

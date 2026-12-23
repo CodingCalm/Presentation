@@ -16,8 +16,8 @@ spec:
     spec:
       containers:
         - name: api
-          # Image + tagg byggs ihop från values.yaml: images.api + ":" + imageTag
-          image: {{ .Values.images.api }}:{{ .Values.imageTag }}
+          # Image + tagg byggs ihop från values.yaml: images.api.repository + ":" + images.api.tag
+          image: {{ .Values.images.api.repository }}:{{ .Values.images.api.tag }}
           imagePullPolicy: {{ .Values.pullPolicy }}
           ports:
             - containerPort: 8080         # porten .NET lyssnar på inne i containern

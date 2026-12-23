@@ -381,9 +381,20 @@ källkod  →(bygg)→  image  →(push)→  registry (ghcr)  →(pull)→  nod 
   (`api/`, `worker/`, `ui/`). UI och .NET använder **multi-stage**: ett tungt
   bygg-steg, sedan en liten körbild.
 - **CI (GitHub Actions):** `.github/workflows/build.yml` kör vid push till
-  `main`, bygger **alla tre** imagerna och pushar dem till
+  `main`, bygger de images vars mapp har ändrats och pushar dem till
   `ghcr.io/codingcalm/presentation-{api,worker,ui}`, taggade både `:latest` och
   commitens `:<sha>` (oföränderlig). De tre ghcr-paketen är satta **Public**.
+- **Taggen skrivs in i git (en per image).** Efter bygget ändrar CI `images.<namn>.tag` i
+  `chart/values.yaml` till den nya SHA:n och committar. Argo CD ser ändringen och rullar ut:
+  ```
+  git push → CI bygger api:<sha> → CI committar taggen → Argo ser skillnad → ny podd
+  ```
+  - *Varför inte `:latest`?* Texten är likadan före och efter, så Argo ser ingen ändring.
+  - *Varför en per image?* CI bygger bara det som ändrats; en gemensam SHA saknas för resten.
+  - *Ingen evig loop:* pushar gjorda med `GITHUB_TOKEN` startar inte nya workflows.
+  - *Backa:* `git revert` på CI:s commit (`deploy: update image tags ...`).
+  - *Kom ihåg `git pull`* innan du jobbar vidare, för CI har committat till `main`.
+  - Status: kodat och provkört lokalt, ännu ej kört i GitHub Actions.
 - **Registry (ghcr):** där imagerna bor så klustret kan hämta dem.
 - **Pull:** noden hämtar imagen. `imagePullPolicy: Always` = hämta `:latest` på
   nytt vid varje podstart. (Men den kan bara hämta det som faktiskt är
@@ -394,7 +405,7 @@ källkod  →(bygg)→  image  →(push)→  registry (ghcr)  →(pull)→  nod 
   `minikube image load`. (Tar-omvägen behövs för att minikube inte läser podmans
   lager direkt.) Självständigt, kräver ingen push.
 - **Väg B (ghcr):** commita + pusha → CI bygger och publicerar → noden drar ner
-  den automatiskt vid `rollout restart` (tack vare `Always`).
+  den när Argo CD rullar ut den nya taggen.
 
 > Obs: minikube-VM:en har haft strul att nå vissa externa register
 > (`registry.k8s.io`-varning vid start), men `ghcr.io` gick bra. Går en pull
@@ -424,7 +435,7 @@ Tre ord räcker för grunden:
 | **Release** | en *installerad* instans av chartet, med ett namn | `presentation` (`helm list`) |
 
 Mallarna i `chart/templates/` är dina gamla `k8s/`-filer, men med "hål":
-`image: {{ .Values.images.api }}:{{ .Values.imageTag }}`. Helm fyller i hålen från
+`image: {{ .Values.images.api.repository }}:{{ .Values.images.api.tag }}`. Helm fyller i hålen från
 `values.yaml` och skickar resultatet till klustret.
 
 ### Hur det fungerar mekaniskt (viktigt för att det ska klicka)
@@ -459,9 +470,8 @@ ihåg att de här objekten hör ihop i en namngiven release, och sparar varje ve
    values-staging.yaml`. Samma mallar, olika värden.
 
 3. **Slut på copy-paste.** Image, tagg och `imagePullPolicy` stod hårdkodade på
-   tre ställen i `k8s/`. I chartet står de *en* gång i `values.yaml`. Byt tagg till
-   en exakt version (i stället för `:latest`) på ett ställe:
-   `helm upgrade presentation ./chart --set imageTag=<sha>`.
+   tre ställen i `k8s/`. I chartet står allt samlat i `values.yaml`,
+   med en exakt version per image.
 
 4. **Ångra — på riktigt.** Det här är det `apply` inte har. Varje `install`/`upgrade`
    blir en **revision**:
@@ -477,7 +487,7 @@ ihåg att de här objekten hör ihop i en namngiven release, och sparar varje ve
 
 ### Vad vi la i värden (och vad vi medvetet lät vara)
 
-- **Lyft till `values.yaml`** (det som varierar): `imageTag`, de tre `images.*`,
+- **Lyft till `values.yaml`** (det som varierar): `images.*` (adress + tagg per image),
   `pullPolicy`, `replicas.{api,worker,ui}`, hela `config.*`-blocket (→ ConfigMap),
   `hosts.{ui,api}` (→ Ingress).
 - **Lämnat hårdkodat** (med flit): **resursnamnen** (`redis`, `presentation-api`
@@ -525,6 +535,9 @@ gammalt `--set` ligger kvar och skuggar den — kör `--reset-values`, eller sä
 värdet explicit.
 
 ### Fälla 3: `--set imageTag=<sha>` kräver att committen byggde *alla* tre images
+
+> **Löst:** `imageTag` finns inte längre, varje image har en egen tagg (se
+> [avsnitt 9](#9-devops-kedjan-från-kod-till-körande-pod)). Texten är kvar som bakgrund.
 
 CI (`build.yml`) bygger bara den image vars **mapp ändrats** (via `dorny/paths-filter`).
 Men chartet har *ett* `imageTag` som gäller **alla tre** images. Kör du `helm upgrade
@@ -857,9 +870,17 @@ page application. *CORS* = browserns regel för korsande origins.
 - ~~**Hemligheter på riktigt** — Sealed Secrets.~~ ✅ **Klart** — se [avsnitt 12](#12-hemligheter-och-konfiguration).
 - ~~**Helm** — paketera YAML:en till ett återanvändbart chart.~~ ✅ **Klart** — se [avsnitt 10](#10-helm-paketera-manifesten-och-varför).
 - ~~**Observability** — probes, metrics, Prometheus, Grafana.~~ ✅ **Klart** — se [avsnitt 11](#11-observability-mäta-klustret-prometheus--grafana). Kvar: beständighet (PVC) för Prometheus/Grafana + dashboards-som-kod.
-- **GitOps (Argo CD)** — *pågår*: klustret synkar sig självt från repot. Installerat
+- **GitOps (Argo CD)** ✅ **Klart** — klustret synkar sig självt från repot. Installerat
   (v3.6.7, namespace `argocd`) och kopplat till `chart/` via `argocd/application.yaml`,
-  synkat för hand (`Synced`, `Healthy`). Automatisk synk är tillagd i filen men ännu ej testad.
+  synkat för hand (`Synced`, `Healthy`). Automatisk synk är på.
+
+  **Git är facit.** `helm upgrade`/`kubectl scale` används inte längre för appen: ändra i git
+  och pusha. Testat live: (1) `kubectl scale` till 3 UI-poddar återställdes till 1 på ~1 s
+  (`selfHeal`), (2) `replicas.ui: 2` i `chart/values.yaml` + `git push` gav en andra podd.
+  Argo frågar GitHub med några minuters mellanrum; **Refresh** på webbsidan frågar direkt.
+
+  **Ny kod** rullas ut genom att CI skriver in en ny tagg per image i git, se
+  [avsnitt 9](#9-devops-kedjan-från-kod-till-körande-pod).
 
   **Fälla: Argo hängde sig på `lookup argocd-redis: i/o timeout`.** Argo installerar
   NetworkPolicies (brandväggsregler mellan poddar). `kindnet`, som sköter klustrets nätverk,

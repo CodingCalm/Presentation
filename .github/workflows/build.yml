@@ -24,7 +24,7 @@ jobs:
   build:
     runs-on: ubuntu-latest        # a fresh Ubuntu VM with Docker preinstalled
     permissions:
-      contents: read              # allow reading our own code
+      contents: write             # read our code + commit the new tag (step 7)
       packages: write             # allow pushing the images to ghcr.io
 
     steps:
@@ -94,3 +94,32 @@ jobs:
           tags: |
             ghcr.io/codingcalm/presentation-ui:latest
             ghcr.io/codingcalm/presentation-ui:${{ github.sha }}
+
+      # 7. Write the new tag into chart/values.yaml and commit it. This is what makes
+      #    Argo CD deploy: it only reacts when the text in git changes. Runs after the
+      #    builds, so the tag never points at an image that doesn't exist yet.
+      #    No endless loop: pushes made with GITHUB_TOKEN don't start new workflows
+      #    (and chart/ isn't in the 'paths' filter above).
+      - name: Update image tags in the chart
+        if: steps.changes.outputs.api == 'true' || steps.changes.outputs.worker == 'true' || steps.changes.outputs.ui == 'true'
+        env:
+          API: ${{ steps.changes.outputs.api }}
+          WORKER: ${{ steps.changes.outputs.worker }}
+          UI: ${{ steps.changes.outputs.ui }}
+        run: |
+          # From the line '  <name>:' down to its first 'tag:', replace the tag.
+          set_tag() {
+            sed -i -E "/^  $1:\$/,/tag:/ s/tag: .*/tag: \"$GITHUB_SHA\"/" chart/values.yaml
+          }
+          if [ "$API" = "true" ]; then set_tag api; fi
+          if [ "$WORKER" = "true" ]; then set_tag worker; fi
+          if [ "$UI" = "true" ]; then set_tag ui; fi
+
+          # Re-running an old job can leave nothing to change; then we are done.
+          if git diff --quiet; then echo "Tags already up to date"; exit 0; fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "deploy: update image tags to ${GITHUB_SHA::7}"
+          git pull --rebase origin main   # someone may have pushed during the build
+          git push origin HEAD:main
