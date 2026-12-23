@@ -318,7 +318,8 @@ Add these only when the earlier stages are solid. Pick one at a time:
   reverted in ~1s, and a `replicas.ui` change rolled out by `git push` alone. Needs
   `argocd/network-policy.yaml`: minikube's kernel lacks `NETFILTER_NETLINK_GLUE_CT`, so
   kindnet drops replies to any pod selected by a NetworkPolicy.
-- **A tag per image** — *coded, not yet run in GitHub Actions:* each image has its own
+- **A tag per image** — the cluster runs on per-image SHA tags (verified); the CI step that
+  commits the tag has not run in GitHub Actions yet. Each image has its own
   SHA tag in `chart/values.yaml`; after a build, CI commits the new tag and Argo CD
   deploys it. No more `rollout restart`.
 - **Managed cluster** — move from local k3d to a cheap managed cluster to see the

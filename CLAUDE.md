@@ -218,7 +218,7 @@ just end up with working code.
     (allow all ingress in `argocd`) is required: minikube's kernel lacks
     `NETFILTER_NETLINK_GLUE_CT`, so kindnet drops replies to any pod selected by a
     NetworkPolicy. Both files are applied by hand.
-    **Tag per image (coded, not yet run in Actions):** `images.<name>.{repository,tag}` in
+    **Tag per image (live in the cluster; the CI step has not run in Actions yet):** `images.<name>.{repository,tag}` in
     `chart/values.yaml` replaced the shared `imageTag`; `build.yml` step 7 commits the new
     SHA after a build, so Argo deploys code changes too. `git pull` after CI has run.
     Don't run `helm upgrade/uninstall presentation` once Argo has taken over.

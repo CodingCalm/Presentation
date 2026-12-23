@@ -277,6 +277,11 @@ Helm). Objekten och *varför* de finns:
   repliker. Kubernetes ser till att verkligheten matchar (startar om kraschade
   poddar osv). Vi har en per tjänst: `redis`, `presentation-api`,
   `presentation-worker`, `presentation-ui`.
+- **ReplicaSet** — håller rätt *antal* kopior av *en* version av podden. Skapas av
+  Deployment:en, aldrig för hand: `Deployment → ReplicaSet → Pod` (syns i poddnamnet
+  `presentation-ui-6bfb44f98c-j77wg`). Varje ny version (image, env, probe, `rollout
+  restart`) får ett nytt ReplicaSet, och de gamla ligger kvar med 0 poddar som historik (högst
+  10 per Deployment). Därför kan dashboarden visa 19 ReplicaSets men bara 4 poddar.
 - **Service** — ett stabilt namn + IP framför en uppsättning poddar, med
   lastbalansering. Poddar är flyktiga (IP ändras); Servicen är det fasta. Typen
   **ClusterIP** = nåbar bara *inne* i klustret. (`redis`, `presentation-api`,
@@ -394,7 +399,12 @@ källkod  →(bygg)→  image  →(push)→  registry (ghcr)  →(pull)→  nod 
   - *Ingen evig loop:* pushar gjorda med `GITHUB_TOKEN` startar inte nya workflows.
   - *Backa:* `git revert` på CI:s commit (`deploy: update image tags ...`).
   - *Kom ihåg `git pull`* innan du jobbar vidare, för CI har committat till `main`.
-  - Status: kodat och provkört lokalt, ännu ej kört i GitHub Actions.
+  - *Är SHA en bra tagg?* Ja, vanligt i GitOps: unik och visar exakt vilken kod som kör.
+    Versionsnummer (`1.4.0`) passar när man släpper medvetet. Större team lägger ofta
+    `chart/` i ett eget repo, så att CI:s commits inte blandas med koden.
+  - *Status:* klustret kör på egna SHA-taggar per image (verifierat). Att **CI skriver in
+    taggen** är provkört lokalt men ännu ej i GitHub Actions. Det testas vid nästa ändring i
+    `api/`, `worker/` eller `ui/`.
 - **Registry (ghcr):** där imagerna bor så klustret kan hämta dem.
 - **Pull:** noden hämtar imagen. `imagePullPolicy: Always` = hämta `:latest` på
   nytt vid varje podstart. (Men den kan bara hämta det som faktiskt är
@@ -809,6 +819,10 @@ Speglar [`mvp-plan.md`](mvp-plan.md). Alla stegen nedan är **klara**.
   gauge, egen HTTP-server i workern), Prometheus (scrape + `up`) och Grafana
   (provisionerad datakälla, `access: proxy`). Self-hosted motsvarighet till Azure
   Managed Prometheus/Grafana. Detaljer: se [avsnitt 11](#11-observability-mäta-klustret-prometheus--grafana).
+- **Stage 6 — Data, hemligheter och GitOps:** poddar är utbytbara men data är det inte (PVC,
+  TTL), hemligheter kan ligga krypterade i git (Sealed Secrets), och git är facit för
+  klustret (Argo CD, en SHA-tagg per image). Felsökning: ändra *en* sak i taget och jämför.
+  Så hittades nätverksfelet i Argo.
 
 ---
 
@@ -827,12 +841,29 @@ kubectl describe pod <namn>        # detaljer (bra vid ImagePullBackOff mm.)
 kubectl logs -f deploy/presentation-worker   # följ workerns loggar
 ```
 
-**Deploya / uppdatera:**
+**Överblick: vilket verktyg till vad?**
+
+| Fråga | Verktyg |
+|---|---|
+| Stämmer klustret med git? Vad är trasigt? | Argo CD |
+| CPU och RAM just nu? | `kubectl top` eller `minikube dashboard` |
+| Hur har det sett ut över tid? | Grafana (kräver att Prometheus/Grafana är igång) |
+
 ```bash
-kubectl apply -f k8s/              # skicka önskat läge (hela mappen)
-kubectl rollout restart deployment/presentation-ui   # tvinga nya poddar
-kubectl scale deployment presentation-worker --replicas=3   # fler workers
+kubectl top nodes                              # kräver tillägget metrics-server
+kubectl top pods -A --sort-by=memory           # 1m = en tusendels kärna, Mi ≈ MB
+minikube dashboard                             # välj "All namespaces" för hela klustret
+kubectl port-forward svc/argocd-server -n argocd 8443:443   # Argo: https://localhost:8443
 ```
+
+**Deploya / uppdatera (via git, Argo CD gör resten):**
+```bash
+git pull                           # CI kan ha committat en ny tagg
+git push                           # ändring i chart/ eller kod → Argo rullar ut
+git revert <commit>                # backa, och pusha sedan
+kubectl rollout restart deployment/presentation-worker   # bara när en Secret/ConfigMap ändrats
+```
+Kör inte `helm upgrade` eller `kubectl scale` på appen: Argo återställer till det som står i git.
 
 **Titta inuti:**
 ```bash
@@ -870,7 +901,7 @@ page application. *CORS* = browserns regel för korsande origins.
 - ~~**Hemligheter på riktigt** — Sealed Secrets.~~ ✅ **Klart** — se [avsnitt 12](#12-hemligheter-och-konfiguration).
 - ~~**Helm** — paketera YAML:en till ett återanvändbart chart.~~ ✅ **Klart** — se [avsnitt 10](#10-helm-paketera-manifesten-och-varför).
 - ~~**Observability** — probes, metrics, Prometheus, Grafana.~~ ✅ **Klart** — se [avsnitt 11](#11-observability-mäta-klustret-prometheus--grafana). Kvar: beständighet (PVC) för Prometheus/Grafana + dashboards-som-kod.
-- **GitOps (Argo CD)** ✅ **Klart** — klustret synkar sig självt från repot. Installerat
+- ~~**GitOps (Argo CD)**~~ ✅ **Klart** — klustret synkar sig självt från repot. Installerat
   (v3.6.7, namespace `argocd`) och kopplat till `chart/` via `argocd/application.yaml`,
   synkat för hand (`Synced`, `Healthy`). Automatisk synk är på.
 
@@ -895,10 +926,17 @@ page application. *CORS* = browserns regel för korsande origins.
   **Så hittades det:** samma testpodd med och utan Argos etikett
   (`kubectl run ... --labels=...`). Bara den med etikett fick timeout, alltså var det regeln.
 
+**Nästa gång:**
+1. Ändra något litet i `api/` och pusha: testar att CI skriver in taggen och Argo rullar ut.
+2. Få en färdig rapport från Gemini med den nya hemligheten (senaste försöket gav 503).
+3. PVC + dashboards-som-kod för Prometheus/Grafana. De kör inte just nu
+   (`kubectl apply -f k8s/monitoring/`).
+4. Parkerat: låt workern försöka igen vid tillfälliga Gemini-fel som 503.
+
 Parkerade produktidéer (inte MVP) finns i [`phase-2-ideas.md`](phase-2-ideas.md).
 
 ---
 
-*Det här dokumentet beskriver läget när Stage 6:s observability-spår är klart
-(Prometheus + Grafana). Håll det uppdaterat när vi lär oss eller bygger något nytt —
+*Det här dokumentet beskriver läget den 23 december 2026, när GitOps med
+Argo CD är på plats i Stage 6. Håll det uppdaterat när vi lär oss eller bygger något nytt —
 samma princip som för `CLAUDE.md` och `mvp-plan.md` (se regel 9 i `CLAUDE.md`).*
